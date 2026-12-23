@@ -1,0 +1,88 @@
+[build-system]
+requires = ["setuptools>=68.0", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "icltoolkit"
+version = "0.1.1.post1"
+description = "An extensible, reproducible toolkit for Multimodal and Text In-Context Learning: bank construction, retrieval, interactive inspection, evaluation, diagnosis, and SFT data generation."
+readme = "README.md"
+license = { text = "Apache-2.0" }
+requires-python = ">=3.10"
+authors = [
+    { name = "ICLToolKit Contributors" },
+]
+keywords = [
+    "in-context-learning",
+    "icl",
+    "multimodal",
+    "vlm",
+    "retrieval",
+    "evaluation",
+    "sft",
+    "vlmevalkit",
+]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Intended Audience :: Developers",
+    "Intended Audience :: Science/Research",
+    "License :: OSI Approved :: Apache Software License",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Topic :: Scientific/Engineering :: Artificial Intelligence",
+]
+dependencies = [
+    "PyYAML>=6.0",
+    "numpy>=1.24",
+    "Pillow>=10.0",
+]
+
+[project.optional-dependencies]
+vision = [
+    "torch>=2.1",
+    "transformers>=4.40",
+]
+text = [
+    "sentence-transformers>=2.6",
+]
+faiss = [
+    "faiss-cpu>=1.7",
+]
+api = [
+    "httpx>=0.25",
+]
+vlmeval = [
+    "pandas>=2.0",
+    "openpyxl>=3.1",
+]
+dev = [
+    "pytest>=7.4",
+    "build>=1.0",
+]
+all = [
+    "icltoolkit[vision,text,faiss,api,vlmeval]",
+]
+
+[project.scripts]
+icl = "icltoolkit.cli:main"
+
+[tool.setuptools]
+package-dir = { "" = "src" }
+
+[tool.setuptools.packages.find]
+where = ["src"]
+include = ["icltoolkit", "icltoolkit.*"]
+exclude = ["*.tests", "*.tests.*"]
+
+[tool.setuptools.package-data]
+icltoolkit = [
+    "ui/static/*.html",
+    "sample_data/*.jsonl",
+    "sample_data/images/*.png",
+]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"

@@ -1,0 +1,277 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>ICLToolKit · Episode Inspector & Editor</title>
+<style>
+  :root {
+    --bg: #0f172a;
+    --panel: #1e293b;
+    --card: #0b1220;
+    --border: #334155;
+    --text: #e2e8f0;
+    --muted: #94a3b8;
+    --accent: #38bdf8;
+    --ok: #22c55e;
+    --warn: #f59e0b;
+    --danger: #ef4444;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; background: var(--bg); color: var(--text); }
+  header { display: flex; align-items: center; justify-content: space-between; padding: 12px 20px; background: var(--panel); border-bottom: 1px solid var(--border); gap: 12px; flex-wrap: wrap; }
+  header h1 { margin: 0; font-size: 16px; letter-spacing: 0.3px; }
+  .badge { display: inline-block; padding: 2px 8px; border-radius: 999px; font-size: 12px; background: #0ea5e922; color: var(--accent); border: 1px solid #38bdf844; }
+  .badge.ok { background: #22c55e22; color: var(--ok); border-color: #22c55e55; }
+  .badge.warn { background: #f59e0b22; color: var(--warn); border-color: #f59e0b55; }
+  .layout { display: grid; grid-template-columns: 320px 1fr 1fr; gap: 14px; padding: 14px; height: calc(100vh - 58px); }
+  .pane { background: var(--panel); border: 1px solid var(--border); border-radius: 10px; display: flex; flex-direction: column; overflow: hidden; }
+  .pane-head { padding: 10px 14px; border-bottom: 1px solid var(--border); display: flex; align-items: center; justify-content: space-between; gap: 8px; font-weight: 600; font-size: 13px; }
+  .pane-body { padding: 12px; overflow-y: auto; flex: 1; display: flex; flex-direction: column; gap: 10px; }
+  .card { background: var(--card); border: 1px solid var(--border); border-radius: 8px; padding: 10px; }
+  .card.selected { border-color: var(--accent); }
+  .row { display: flex; align-items: center; justify-content: space-between; gap: 6px; flex-wrap: wrap; }
+  .thumb { width: 56px; height: 56px; object-fit: contain; border-radius: 6px; border: 1px solid var(--border); background: #fff; }
+  .thumb-sm { width: 40px; height: 40px; object-fit: contain; border-radius: 4px; border: 1px solid var(--border); background: #fff; }
+  .btn { background: #334155; color: var(--text); border: 1px solid #475569; border-radius: 6px; padding: 5px 10px; font-size: 12px; cursor: pointer; }
+  .btn:hover { background: #475569; }
+  .btn.primary { background: #0284c7; border-color: #38bdf8; color: #fff; }
+  .btn.danger { background: #7f1d1d; border-color: #ef4444; }
+  input, select { background: var(--card); color: var(--text); border: 1px solid var(--border); border-radius: 6px; padding: 6px 8px; font-size: 12px; }
+  pre { margin: 0; white-space: pre-wrap; word-break: break-word; font-size: 12px; line-height: 1.5; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+  .muted { color: var(--muted); font-size: 12px; }
+  .banner { padding: 8px 10px; border-radius: 6px; font-size: 12px; border: 1px solid var(--warn); background: #f59e0b1a; color: #fde68a; }
+  .msg-box { border-left: 3px solid var(--accent); padding: 8px 10px; background: var(--card); border-radius: 0 6px 6px 0; }
+  .msg-box.assistant { border-left-color: var(--ok); }
+  .media-strip { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 6px; }
+  @media (max-width: 1100px) { .layout { grid-template-columns: 1fr; height: auto; } }
+</style>
+</head>
+<body>
+<header>
+  <div class="row">
+    <h1>ICLToolKit Inspector</h1>
+    <span id="modeBadge" class="badge">loading</span>
+    <span id="versionBadge" class="badge">v1</span>
+    <select id="episodeSelect"></select>
+  </div>
+  <div class="row">
+    <input id="savePathInput" type="text" style="width:260px" placeholder="Path to save modified plan JSON" />
+    <button class="btn primary" onclick="savePlan()">Save Version</button>
+    <button class="btn" onclick="runPredict()">Run Predict</button>
+  </div>
+</header>
+
+<div class="layout">
+  <section class="pane">
+    <div class="pane-head">
+      <span>Candidates Pool</span>
+      <input id="searchInput" type="text" placeholder="Filter..." style="width:130px" oninput="render()" />
+    </div>
+    <div id="candidatesPane" class="pane-body"></div>
+  </section>
+
+  <section class="pane">
+    <div class="pane-head">
+      <span>Active Episode &amp; Demonstrations</span>
+      <span id="fpBadge" class="muted"></span>
+    </div>
+    <div id="episodePane" class="pane-body"></div>
+  </section>
+
+  <section class="pane">
+    <div class="pane-head">
+      <span>Final Rendered Messages</span>
+      <select id="formatSelect" onchange="changeFormat(this.value)">
+        <option value="single_turn_interleaved">single_turn_interleaved</option>
+        <option value="multi_turn_chat">multi_turn_chat</option>
+      </select>
+    </div>
+    <div id="previewPane" class="pane-body"></div>
+  </section>
+</div>
+
+<script>
+let STATE = null;
+
+function mediaUrl(p) {
+  return '/api/media?path=' + encodeURIComponent(p);
+}
+
+async function api(path, body) {
+  const opts = body ? { method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body) } : {};
+  const res = await fetch(path, opts);
+  const data = await res.json();
+  if (!res.ok) { alert(data.error || 'Request failed'); throw new Error(data.error); }
+  return data;
+}
+
+async function refresh() {
+  STATE = await api('/api/state');
+  const saveInput = document.getElementById('savePathInput');
+  if (!saveInput.value) saveInput.value = STATE.default_save_path || '';
+  render();
+}
+
+async function selectEpisode(idx) {
+  STATE = await api('/api/episode/select', { index: Number(idx) });
+  render();
+}
+
+async function edit(action, extra) {
+  STATE = await api('/api/episode/edit', { action, ...extra });
+  render();
+}
+
+async function changeFormat(fmt) {
+  await edit('set_format', { format: fmt });
+}
+
+async function runPredict() {
+  STATE = await api('/api/episode/predict', {});
+  render();
+}
+
+async function savePlan() {
+  const path = document.getElementById('savePathInput').value.trim() || null;
+  const res = await api('/api/save', { path });
+  alert('Saved modified plan (v' + res.version + ') to:\n' + res.saved_path);
+}
+
+function moveDemo(index, delta) {
+  const ids = STATE.active_episode.demos.map(d => d.id);
+  const target = index + delta;
+  if (target < 0 || target >= ids.length) return;
+  [ids[index], ids[target]] = [ids[target], ids[index]];
+  edit('reorder', { demo_ids: ids });
+}
+
+function replaceAt(index) {
+  const candidateId = prompt('Enter replacement candidate Demo ID:');
+  if (candidateId && candidateId.trim()) edit('replace', { index, demo_id: candidateId.trim() });
+}
+
+function render() {
+  if (!STATE) return;
+  const ep = STATE.active_episode;
+  document.getElementById('modeBadge').textContent = STATE.mode;
+  document.getElementById('versionBadge').textContent = 'ep v' + ep.version + ' · plan v' + STATE.plan.version;
+  document.getElementById('fpBadge').textContent = ep.episode_fingerprint;
+  document.getElementById('formatSelect').value = STATE.preview_format;
+
+  const epSel = document.getElementById('episodeSelect');
+  epSel.innerHTML = '';
+  STATE.episodes_summary.forEach(item => {
+    const opt = document.createElement('option');
+    opt.value = item.index;
+    opt.textContent = `#${item.index + 1} ${item.query_id} (k=${item.actual_k}, v${item.version}, ${item.prediction_status})`;
+    if (item.index === STATE.active_index) opt.selected = true;
+    epSel.appendChild(opt);
+  });
+  epSel.onchange = () => selectEpisode(epSel.value);
+
+  const qFilter = (document.getElementById('searchInput').value || '').toLowerCase();
+  const cPane = document.getElementById('candidatesPane');
+  cPane.innerHTML = '';
+  STATE.candidates.filter(c => {
+    if (!qFilter) return true;
+    return (c.id + ' ' + c.text + ' ' + c.answer + ' ' + c.source).toLowerCase().includes(qFilter);
+  }).forEach(c => {
+    const div = document.createElement('div');
+    div.className = 'card' + (c.selected ? ' selected' : '');
+    const imgs = (c.images || []).map(p => `<img class="thumb-sm" src="${mediaUrl(p)}" />`).join('');
+    const rankStr = c.rank != null ? `Rank #${c.rank} · score ${Number(c.score).toFixed(3)}` : 'Unranked';
+    div.innerHTML = `
+      <div class="row">
+        <strong>${c.id}</strong>
+        <span class="muted">${rankStr}</span>
+      </div>
+      <div class="muted">${c.source}</div>
+      ${imgs ? `<div class="media-strip">${imgs}</div>` : ''}
+      <div style="margin:6px 0;font-size:12px">${escapeHtml(c.text)}</div>
+      <div class="row">
+        <span class="badge ok">Ans: ${escapeHtml(c.answer)}</span>
+        <button class="btn" onclick="edit('add', { demo_id: '${c.id}' })">${c.selected ? 'Added' : '+ Add'}</button>
+      </div>
+    `;
+    cPane.appendChild(div);
+  });
+
+  const ePane = document.getElementById('episodePane');
+  ePane.innerHTML = '';
+  const pState = STATE.prediction_state;
+  if (pState.status === 'stale') {
+    ePane.innerHTML += `<div class="banner"><strong>Stale Prediction Guard:</strong> ${escapeHtml(pState.stale_reason)}</div>`;
+  } else if (pState.status === 'valid' && pState.prediction) {
+    ePane.innerHTML += `<div class="card"><div class="row"><strong>Prediction (${escapeHtml(pState.prediction.model_name)})</strong><span class="badge ok">valid</span></div><pre style="margin-top:6px">${escapeHtml(pState.prediction.prediction)}</pre></div>`;
+  }
+
+  const qImgs = (ep.query.images || []).map(p => `<img class="thumb" src="${mediaUrl(p)}" />`).join('');
+  ePane.innerHTML += `
+    <div class="card">
+      <div class="row">
+        <strong>Query: ${escapeHtml(ep.query.id)}</strong>
+        <span class="muted">selector: ${escapeHtml(ep.selector_name)} · k=${ep.actual_k}/${ep.requested_k} (shortfall ${ep.shortfall})</span>
+      </div>
+      ${qImgs ? `<div class="media-strip">${qImgs}</div>` : ''}
+      <pre style="margin-top:6px">${escapeHtml(ep.query.text)}</pre>
+      ${ep.reference_answer ? `<div class="muted" style="margin-top:6px">Reference label (isolated from Query): <strong>${escapeHtml(ep.reference_answer)}</strong></div>` : ''}
+    </div>
+  `;
+
+  ep.demos.forEach((d, idx) => {
+    const imgs = (d.images || []).map(p => `<img class="thumb-sm" src="${mediaUrl(p)}" />`).join('');
+    const card = document.createElement('div');
+    card.className = 'card';
+    card.innerHTML = `
+      <div class="row">
+        <strong>Demo #${idx + 1}: ${escapeHtml(d.id)}</strong>
+        <div class="row">
+          <button class="btn" onclick="moveDemo(${idx}, -1)">↑</button>
+          <button class="btn" onclick="moveDemo(${idx}, 1)">↓</button>
+          <button class="btn" onclick="replaceAt(${idx})">Replace</button>
+          <button class="btn danger" onclick="edit('remove', { index: ${idx} })">Remove</button>
+        </div>
+      </div>
+      ${imgs ? `<div class="media-strip">${imgs}</div>` : ''}
+      <div style="margin:6px 0;font-size:12px">${escapeHtml(d.text)}</div>
+      <span class="badge ok">Answer: ${escapeHtml(d.answer)}</span>
+    `;
+    ePane.appendChild(card);
+  });
+
+  const pvPane = document.getElementById('previewPane');
+  pvPane.innerHTML = '';
+  const trace = STATE.rendered.trace || {};
+  pvPane.innerHTML += `
+    <div class="card">
+      <div class="row">
+        <span class="muted">Request FP: <code>${STATE.rendered.request_fingerprint}</code></span>
+        <span class="muted">Images: ${(STATE.rendered.image_order || []).length} · Est tokens: ${trace.estimated_tokens ?? '-'}</span>
+      </div>
+    </div>
+  `;
+  (STATE.rendered.messages || []).forEach((m, idx) => {
+    const box = document.createElement('div');
+    box.className = 'msg-box ' + m.role;
+    let body = `<div class="muted" style="margin-bottom:4px">Message #${idx + 1} · <strong>${m.role}</strong></div>`;
+    (m.parts || []).forEach(p => {
+      if (p.type === 'image') {
+        body += `<div style="margin:4px 0"><img class="thumb" src="${mediaUrl(p.image_path)}" /> <span class="muted">${escapeHtml(p.image_path.split('/').pop())}</span></div>`;
+      } else {
+        body += `<pre>${escapeHtml(p.text)}</pre>`;
+      }
+    });
+    box.innerHTML = body;
+    pvPane.appendChild(box);
+  });
+}
+
+function escapeHtml(s) {
+  return String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+}
+
+refresh();
+</script>
+</body>
+</html>

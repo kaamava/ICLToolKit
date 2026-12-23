@@ -1,0 +1,32 @@
+bank:
+  name: support_text_bank
+  path: sample://text_bank.jsonl
+  split: train
+  seed: 42
+  deduplicate: true
+
+queries:
+  path: sample://text_queries.jsonl
+  split: eval
+
+selector:
+  type: text_sim
+  text_encoder: hash
+
+prompt:
+  format: single_turn_interleaved
+  add_instruction: true
+  presentation_order: as_selected
+
+backend:
+  type: mock
+  strategy: copy_first_demo
+  model_name: mock-text-v1
+
+evaluation:
+  k: 2
+  seed: 42
+  scorer: exact_match
+  trace:
+    mode: off
+  output_dir: runs/text

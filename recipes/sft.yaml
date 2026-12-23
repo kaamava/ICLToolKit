@@ -1,0 +1,39 @@
+bank:
+  name: sft_demo_bank
+  path: sample://mm_bank.jsonl
+  split: train
+  seed: 42
+  deduplicate: true
+
+# These queries define the held-out pool for overlap checks.
+queries:
+  path: sample://mm_vqa_queries.jsonl
+  split: eval
+
+train_pool:
+  path: sample://mm_train.jsonl
+  split: train_sft
+
+selector:
+  type: weighted_fusion
+  image_encoder: histogram
+  text_encoder: hash
+  image_weight: 0.7
+  text_weight: 0.3
+
+prompt:
+  format: single_turn_interleaved
+  add_instruction: true
+
+training:
+  k: 2
+  seed: 42
+  supervision: query_only
+  mixture:
+    regular: 0.5
+    label_remap: 0.3
+    rule_induction: 0.2
+  formats:
+    - jsonl
+    - llamafactory_sharegpt
+  output_dir: runs/sft_export

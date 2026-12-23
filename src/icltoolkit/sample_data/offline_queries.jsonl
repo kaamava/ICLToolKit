@@ -1,0 +1,2 @@
+{"id": "q1", "text": "客户请求：能不能帮我改一下快递的配送时间？", "answer": "修改配送", "split": "eval", "source": "cs_intent", "task_type": "text"}
+{"id": "q2", "text": "客户请求：麻烦查一下这个单号的物流状态。", "answer": "查询物流", "split": "eval", "source": "cs_intent", "task_type": "text"}

@@ -1,0 +1,33 @@
+# Copying the first demo gives one correct answer out of two.
+bank:
+  name: offline_cs_bank
+  path: sample://offline_bank.jsonl
+  seed: 42
+  deduplicate: true
+
+queries:
+  path: sample://offline_queries.jsonl
+  split: eval
+
+selector:
+  type: fixed
+  demo_ids: ["b", "a"]
+
+prompt:
+  format: single_turn_interleaved
+  add_instruction: true
+  instruction: "Learn form the provided demonstrations and use what you have learned to answer the query."
+  presentation_order: as_selected
+
+backend:
+  type: mock
+  strategy: copy_first_demo
+  model_name: mock-copy-first-demo
+
+evaluation:
+  k: 2
+  seed: 42
+  scorer: exact_match
+  trace:
+    mode: off
+  output_dir: runs/offline

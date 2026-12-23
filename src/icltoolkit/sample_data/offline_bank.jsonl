@@ -1,0 +1,2 @@
+{"id": "b", "text": "客户请求：请帮我把订单收货地址改到北京市海淀区。", "answer": "修改配送", "split": "train", "source": "cs_intent", "task_type": "text"}
+{"id": "a", "text": "客户请求：我的包裹现在运到哪里了？", "answer": "查询物流", "split": "train", "source": "cs_intent", "task_type": "text"}

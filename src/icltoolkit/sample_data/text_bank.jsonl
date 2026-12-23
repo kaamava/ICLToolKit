@@ -1,0 +1,8 @@
+{"id": "t_d1", "text": "客户请求：请帮我修改收货地址和配送时间。", "answer": "修改配送", "split": "train", "source": "support", "task_type": "text"}
+{"id": "t_d2", "text": "客户请求：帮我查一下快递单号的物流轨迹。", "answer": "查询物流", "split": "train", "source": "support", "task_type": "text"}
+{"id": "t_d3", "text": "客户请求：商品不满意，我想申请退货退款。", "answer": "申请退款", "split": "train", "source": "support", "task_type": "text"}
+{"id": "t_d4", "text": "客户请求：请为这笔订单补开一张电子增值税发票。", "answer": "开具发票", "split": "train", "source": "support", "task_type": "text"}
+{"id": "t_d5", "text": "客户请求：我想把配送方式改成晚上送达。", "answer": "修改配送", "split": "train", "source": "support", "task_type": "text"}
+{"id": "t_d6", "text": "客户请求：物流信息三天没更新了，包裹到哪了？", "answer": "查询物流", "split": "train", "source": "support", "task_type": "text"}
+{"id": "t_d7", "text": "客户请求：收到的商品破损，我要退款。", "answer": "申请退款", "split": "train", "source": "support", "task_type": "text"}
+{"id": "t_d8", "text": "客户请求：怎么下载我上周订单的电子发票？", "answer": "开具发票", "split": "train", "source": "support", "task_type": "text"}

@@ -1,0 +1,24 @@
+# Allocate fixed counts first, then split the remaining slots by ratio.
+bank:
+  name: mixed_multimodal_bank
+  total_size: 12
+  seed: 42
+  deduplicate: true
+  dedup_key: content
+  group_isolation: true
+  num_workers: 2
+  strict_shortfall: false
+  output_dir: runs/mixed_bank
+  sources:
+    - name: fixed_text_anchor
+      path: sample://offline_bank.jsonl
+      split: train
+      count: 2
+    - name: support_text
+      path: sample://text_bank.jsonl
+      split: train
+      ratio: 7
+    - name: shapes_vqa
+      path: sample://mm_bank.jsonl
+      split: train
+      ratio: 3

@@ -1,0 +1,38 @@
+bank:
+  name: shapes_mm_bank
+  sources:
+    - name: shapes_vqa
+      path: sample://mm_bank.jsonl
+      split: train
+  seed: 42
+  deduplicate: true
+  group_isolation: true
+
+queries:
+  path: sample://mm_vqa_queries.jsonl
+  split: eval
+
+selector:
+  type: weighted_fusion
+  image_encoder: histogram
+  text_encoder: hash
+  image_weight: 0.7
+  text_weight: 0.3
+
+prompt:
+  format: single_turn_interleaved
+  add_instruction: true
+  presentation_order: as_selected
+
+backend:
+  type: mock
+  strategy: copy_first_demo
+  model_name: mock-mm-vqa
+
+evaluation:
+  shots: [0, 2]
+  seeds: [42, 43]
+  scorer: vqa
+  trace:
+    mode: summary
+  output_dir: runs/eval_mm

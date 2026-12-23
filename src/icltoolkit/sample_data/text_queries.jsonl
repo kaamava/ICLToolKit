@@ -1,0 +1,4 @@
+{"id": "t_q1", "text": "客户请求：麻烦把我的收货地址改一下，周末再配送。", "answer": "修改配送", "split": "eval", "source": "support", "task_type": "text"}
+{"id": "t_q2", "text": "客户请求：请问我的包裹现在物流走到哪一站了？", "answer": "查询物流", "split": "eval", "source": "support", "task_type": "text"}
+{"id": "t_q3", "text": "客户请求：这件衣服尺码不对，我要申请退款退货。", "answer": "申请退款", "split": "eval", "source": "support", "task_type": "text"}
+{"id": "t_q4", "text": "客户请求：请把刚才那笔订单的电子发票发给我。", "answer": "开具发票", "split": "eval", "source": "support", "task_type": "text"}

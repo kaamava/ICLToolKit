@@ -1,0 +1,39 @@
+bank:
+  name: diagnose_mm_bank
+  path: sample://mm_bank.jsonl
+  split: train
+  seed: 42
+  deduplicate: true
+
+queries:
+  path: sample://mm_vqa_queries.jsonl
+  split: eval
+
+selector:
+  type: weighted_fusion
+  image_encoder: histogram
+  text_encoder: hash
+  image_weight: 0.7
+  text_weight: 0.3
+
+prompt:
+  format: single_turn_interleaved
+  add_instruction: true
+
+backend:
+  type: mock
+  strategy: copy_first_demo
+  model_name: mock-diagnose-v1
+
+evaluation:
+  scorer: vqa
+
+diagnosis:
+  k: 2
+  seed: 42
+  perturbations:
+    - shuffle_order
+    - swap_images
+    - swap_answers
+    - drop_demo_images
+  output_dir: runs/diagnose

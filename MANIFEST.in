@@ -1,0 +1,6 @@
+include README.md README.zh-CN.md LICENSE
+recursive-include recipes *.yaml
+recursive-include examples *.py
+prune tests
+prune docs
+prune records

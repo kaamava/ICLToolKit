@@ -1,0 +1,260 @@
+# ICLToolKit
+
+**English** · [简体中文](README.zh-CN.md)
+
+**A Python toolkit for multimodal and text-only in-context learning.**
+
+In-context learning (ICL) gives a model a few worked examples, called *demonstrations*, before it answers a new query. The answer can depend on which examples you choose, the order of the images, and how you format the conversation.
+
+ICLToolKit records the query, ordered demonstrations, and prompt settings as an **Episode**. You can inspect the rendered prompt, change one example, or replay the same selection on another model. The same demonstration bank can also supply examples for supervised fine-tuning (SFT).
+
+[Quickstart](#quickstart) · [Modules](#modules) · [Your own data](#your-own-data) · [Evaluation](#evaluation) · [Model APIs](#model-apis) · [VLMEvalKit](#vlmevalkit) · [SFT export](#sft-export)
+
+## Quickstart
+
+Use Python 3.10 or newer. Run the commands from the root of a checkout or unpacked source distribution in a macOS or Linux shell. After installation, the offline recipes run on CPU without model downloads or API credentials.
+
+```bash
+python3 -m venv .venv
+source .venv/bin/activate
+python -m pip install .
+icl demo
+```
+
+### Change one thing and see the effect
+
+The inspector opens at [localhost:8765](http://localhost:8765). The first query asks **“What color and shape are shown in the image?”** Here is the image order in the prompt.
+
+| Demonstration 1 | Demonstration 2 | Query |
+|:---:|:---:|:---:|
+| ![Red circle](src/icltoolkit/sample_data/images/red_circle.png) | ![Yellow diamond](src/icltoolkit/sample_data/images/yellow_diamond.png) | ![A different red circle](src/icltoolkit/sample_data/images/red_circle_q.png) |
+| `red circle` | `yellow diamond` | **?** |
+
+1. Click **Run Predict**. The offline backend copies the first answer, so you get `red circle`.
+2. Move the yellow diamond up with **↑**. Check the new image order in the prompt preview. The previous prediction is now stale.
+3. Click **Run Predict** again. The answer changes to `yellow diamond`. Use **Save Version** to keep this ordering.
+
+The fixed rule makes order changes easy to spot. Use a vision model to evaluate visual reasoning. Press **Ctrl+C** to stop the server.
+
+### Run a text task
+
+```bash
+icl run recipes/offline.yaml -o "$PWD/runs/offline"
+icl view runs/offline
+```
+
+The [two-shot recipe](recipes/offline.yaml) gives both customer requests the same first example. The mock backend gets **1 of 2 correct** (`accuracy: 0.5`, `coverage: 1.0`). `icl view` opens the saved run on port 8766. Use `icl demo --text` to edit the bundled text examples.
+
+## Modules
+
+| Task | Entry point | What you control |
+|---|---|---|
+| Build a demonstration bank | `DemoBank` · [data](src/icltoolkit/data/) | Mix datasets, filter splits and subsets, allocate counts, and exclude shared resources. |
+| Retrieve examples | [Encoders](src/icltoolkit/encoders/) · [selectors](src/icltoolkit/retrieval/) | Choose embedding models, retrieval strategy, diversity, and presentation order. |
+| Inspect a query | `ICLPipeline` · [prompts](src/icltoolkit/prompts/) · [UI](src/icltoolkit/ui/) | Preview messages, replace demos, check image order, and save edits. |
+| Evaluate a batch | `Session` · [evaluation](src/icltoolkit/evaluation/) | Compare shot counts and seeds, resume requests, replay a plan, or rescore predictions. |
+| Connect a model | [Backends](src/icltoolkit/backends/) · [VLMEvalKit adapter](src/icltoolkit/integrations/vlmevalkit/) | Use the offline mock, a compatible API, or a native benchmark model. |
+| Diagnose behavior | [Diagnosis](src/icltoolkit/diagnosis/) | Compare the same queries after shuffling examples, swapping answers or images, or dropping demo images. |
+| Prepare training data | [SFT generator](src/icltoolkit/training/) | Mix transformations, choose supervised turns, and validate exported records. |
+
+### Reproduce the visual example in Python
+
+```python
+from icltoolkit import Session
+from icltoolkit.services.session import load_queries_from_config
+
+session, config = Session.from_config("recipes/eval.yaml")
+queries, labels = load_queries_from_config(config)
+pipe = session.pipeline
+episode = pipe.prepare(query=queries[0], k=2, seed=42)
+swapped = pipe.reorder_demos(episode, episode.demo_ids[::-1])
+
+for item in (episode, swapped):
+    prompt = pipe.preview(item)
+    print(item.demo_ids, len(prompt.image_order), pipe.predict(item).prediction)
+```
+
+```text
+('mm_d1', 'mm_d4') 3 red circle
+('mm_d4', 'mm_d1') 3 yellow diamond
+```
+
+`prepare` selects examples. `preview` renders them locally. `predict` uses the frozen selection. For a batch, use `plan = session.plan(queries, k=2, seed=42)` and `session.evaluate(plan, labels=labels)`. See the [Python walkthrough](examples/quickstart.py) for direct text, image, and interleaved inputs.
+
+## Your own data
+
+Save these three lines as `shapes.jsonl` in the project root. They use bundled images so you can run the example before replacing them with your own files.
+
+```jsonl
+{"id":"blue-1","split":"train","image":"sample://images/blue_square.png","question":"What shape is this?","answer":"square"}
+{"id":"red-1","split":"train","image":"sample://images/red_circle.png","question":"What shape is this?","answer":"circle"}
+{"id":"blue-2","split":"eval","image":"sample://images/blue_square_q.png","question":"What shape is this?","answer":"square"}
+```
+
+Save the following as `shapes.yaml` beside the data file.
+
+```yaml
+bank:
+  name: shapes
+  sources:
+    - {name: examples, path: shapes.jsonl, split: train}
+queries: {path: shapes.jsonl, split: eval}
+selector: {type: image_sim, image_encoder: histogram}
+prompt: {format: single_turn_interleaved, add_instruction: true}
+backend: {type: mock, strategy: copy_first_demo}
+evaluation: {k: 1, seed: 42, scorer: exact_match}
+```
+
+```bash
+icl run shapes.yaml -o "$PWD/runs/shapes"
+```
+
+The image selector retrieves `blue-1` for `blue-2`. The mock backend returns `square`. Use the same layout for your own dataset.
+
+- For **text and image inputs**, use `text` for text alone, `image` for one file, `images` for several, or `parts` for explicit interleaving. Relative image paths start at the JSONL file's directory. Demonstrations need an `answer`. Query answers are optional and kept separate for scoring.
+- For **data isolation**, give records unique IDs across sources. Use a common `group_id` for pages or crops from one document. The toolkit also checks individual local image contents. Use stable URLs or explicit image IDs for remote media.
+- For **mixed banks**, use `bank.sources` to filter by `split`, `subset`, or `ids`. Set one of `count`, `fraction`, or `ratio` per source. The [mixed-bank recipe](recipes/bank.yaml) reserves 2 of 12 slots, then splits the remaining 10 in a 7:3 ratio.
+
+```bash
+icl bank build recipes/bank.yaml -o "$PWD/runs/bank"
+```
+
+Reuse the saved bank with `bank: {load_path: runs/bank}` in a root-level recipe. The bank directory contains `bank.jsonl` and `manifest.json`.
+
+### Selection and prompt format
+
+| Goal | `selector.type` |
+|---|---|
+| Compare against a baseline or pin specific examples | `random`, `fixed`, `manual` |
+| Rank by text, image, or a weighted combination | `text_sim`, `image_sim`, `weighted_fusion` |
+| Retrieve by image, then rerank by question | `mmices` |
+| Reduce redundancy with maximal marginal relevance | `diversity` |
+| Allocate examples by source for each query | `quota` |
+
+Check `actual_k` and `shortfall` in the plan when filtering leaves too few candidates. To add your own ranking method, see the [custom selector example](examples/custom_selector_plugin.py).
+
+The offline recipes use `histogram` and `hash`. Visual selectors default to `openai/clip-vit-large-patch14` when no image encoder is specified. Run `python -m pip install ".[vision]"` for CLIP. Use `.[text]` for Sentence Transformers and `.[faiss]` for FAISS. Model weights may download on first use.
+
+| `prompt.format` | How the model receives two demonstrations |
+|---|---|
+| `single_turn_interleaved` (default) | One user message containing both worked examples followed by the query. |
+| `multi_turn_chat` | Two user/assistant pairs followed by the final user query. |
+
+Set `prompt.instruction` to your own text or set `add_instruction: false` under `prompt` to omit it. Zero-shot requests pass through the query without an added instruction.
+
+## Evaluation
+
+Run the [text recipe](recipes/text.yaml), then compare 0-shot and 2-shot [image QA](recipes/eval.yaml) across two seeds. `replay` uses the same examples with a different backend or strategy. `rescore` uses the saved predictions. [Diagnosis](recipes/diagnose.yaml) changes the demonstrations and compares the results query by query.
+
+```bash
+icl run recipes/text.yaml -o "$PWD/runs/text"
+icl run recipes/eval.yaml --shots 0 2 --seeds 42 43 -o "$PWD/runs/eval"
+icl replay runs/eval/k2_seed42 --backend mock --strategy copy_last_demo --scorer vqa -o "$PWD/runs/replay"
+icl rescore runs/eval/k2_seed42 --scorer exact_match
+icl diagnose recipes/diagnose.yaml -o "$PWD/runs/diagnosis"
+```
+
+Start with `runs/eval/sweep_summary.json`. Check **coverage** and **judge_status** before comparing scores. The sample mock has no answer to copy at zero shots, so those runs report `partial`. The built-in `vqa` scorer uses simplified agreement. Use the benchmark's native evaluator for official metrics.
+
+| File in a single run | Use it to |
+|---|---|
+| `plan.json` | Inspect frozen episodes or replay them on a different backend. |
+| `predictions.jsonl` and `labels.json` | Inspect outputs and separate references, or rescore without inference. |
+| `eval_report.json` | Review per-query scores, failures, and uncertain requests when labels were supplied. |
+| `run_manifest.json` | Check the model, inference fingerprint, configuration, and coverage. |
+
+Use `--dry-run` to preview requests without inference. Use `--trace-mode sample` for occasional render details or `off` to disable traces. Each run directory should have one writer.
+
+## Model APIs
+
+For a hosted or local OpenAI-compatible Chat Completions endpoint, set `ICL_BASE_URL`, `ICL_MODEL`, and `OPENAI_API_KEY` in your environment. Copy `shapes.yaml` to `api.yaml` and replace its `backend` block.
+
+```yaml
+backend:
+  type: openai_compat
+  base_url: "${ICL_BASE_URL}"
+  model: "${ICL_MODEL}"
+  api_key_env: OPENAI_API_KEY
+  temperature: 0
+  max_tokens: 128
+  concurrency: 2
+```
+
+```bash
+icl run api.yaml --dry-run -o "$PWD/runs/api"
+```
+
+Inspect `runs/api/dry_run_preview.json` and confirm that the model accepts multiple images. Remove `--dry-run` to send the query and selected demonstrations to the endpoint. Requests may incur charges.
+
+### Resume a run
+
+Rerun the inference command with the same output directory. The toolkit checks the model, generation settings, and rendered request before reusing predictions. Keep the hidden `.requests/` directory with the results. Treat checkpoints, traces, and reference labels as private data.
+
+A timeout can leave a request in `uncertain_timeout` even if the provider completed it. Check the provider's request history before using `--retry-uncertain` or `retry_uncertain=True`.
+
+## VLMEvalKit
+
+Run `python -m pip install ".[vlmeval]"` for table support and install [VLMEvalKit](https://github.com/open-compass/VLMEvalKit/tree/3af744d122d4fff02dbd3edd663b34ca78957e7a) separately. The CLI lists models and datasets registered in your local installation.
+
+```bash
+icl vlmeval status
+icl vlmeval list-models
+icl vlmeval list-datasets
+```
+
+Use `VLMEvalKitAdapterRunner.run` in Python for evaluation. The adapter binds each episode to a dataset and native index, injects demonstrations into the native prompt once, and checks coverage before scoring or submission.
+
+<details>
+<summary>Preview a single-turn image QA dataset with an existing model</summary>
+
+The example expects a dataset with `index` and `question` columns, a `dump_image` method, and an ICLToolKit pipeline configured with a suitable demonstration bank.
+
+```python
+from icltoolkit.integrations.vlmevalkit import VLMEvalKitAdapterRunner
+
+def preview_vqa(dataset, model, model_name, pipeline):
+    episodes = [
+        pipeline.prepare(
+            query_id=str(row["index"]),
+            dataset_name=dataset.dataset_name,
+            native_index=row["index"],
+            image=dataset.dump_image(row),
+            question=row["question"],
+            k=2,
+        )
+        for _, row in dataset.data.iterrows()
+    ]
+    return VLMEvalKitAdapterRunner().run(
+        dataset=dataset, model=model, model_name=model_name,
+        episodes=episodes, work_dir="runs/native", dry_run=True,
+    )
+```
+
+Pass an upstream model or `OpenAICompatBackend`. Set `dry_run=False` after checking the previews to run inference and evaluation.
+
+</details>
+
+The default path supports synchronous, single-turn image and text tasks. Video, native multi-turn tasks, and the dedicated async pipeline require separately verified combinations. Registry discovery alone does not establish compatibility.
+
+## SFT export
+
+```bash
+icl generate recipes/sft.yaml --validate -o "$PWD/runs/sft"
+```
+
+The [SFT recipe](recipes/sft.yaml) draws targets from `train_pool`, demonstrations from `bank`, and held-out examples from `queries`. Its `training.mixture` combines original answers (`regular`), consistent label permutations (`label_remap`), and synthetic answer transformations (`rule_induction`).
+
+The command writes `sft_train.jsonl`, `sft_sharegpt.json`, `dataset_info.json` for LLaMA-Factory, and `sft_manifest.json`. Validation reads the files back. Training runs separately.
+
+The default `query_only` supervises the final answer. To supervise every answer, pair `multi_turn_chat` with `all_answers`. For multi-turn data with only the final answer supervised, use JSONL. When using the Python API, pass the held-out samples as `eval_queries` to `session.export` so the toolkit can detect shared images and documents.
+
+## Development
+
+Run the test suite from a full repository checkout. Release packages exclude the tests.
+
+```bash
+python -m pip install -e ".[dev,vlmeval]"
+python -m pytest tests
+```
+
+[Apache License 2.0](LICENSE)

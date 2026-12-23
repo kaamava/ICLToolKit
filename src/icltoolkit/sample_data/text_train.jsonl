@@ -1,0 +1,6 @@
+{"id": "t_tr1", "text": "客户请求：我想修改明天快递的配送地址。", "answer": "修改配送", "split": "train_sft", "source": "support_sft", "task_type": "text"}
+{"id": "t_tr2", "text": "客户请求：能否查询一下这笔订单的最新物流进度？", "answer": "查询物流", "split": "train_sft", "source": "support_sft", "task_type": "text"}
+{"id": "t_tr3", "text": "客户请求：产品有瑕疵，请帮我办理退款。", "answer": "申请退款", "split": "train_sft", "source": "support_sft", "task_type": "text"}
+{"id": "t_tr4", "text": "客户请求：公司报销需要开具电子发票。", "answer": "开具发票", "split": "train_sft", "source": "support_sft", "task_type": "text"}
+{"id": "t_tr5", "text": "客户请求：临时出差，请延期配送这个包裹。", "answer": "修改配送", "split": "train_sft", "source": "support_sft", "task_type": "text"}
+{"id": "t_tr6", "text": "客户请求：帮我看看快递是不是已经派件了。", "answer": "查询物流", "split": "train_sft", "source": "support_sft", "task_type": "text"}
