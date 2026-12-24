@@ -49,7 +49,7 @@ def _load_table(path: Path) -> list[dict[str, Any]]:
     import pandas as pd
 
     if suffix == ".xlsx":
-        df = pd.read_excel(path)
+        df = pd.read_excel(path, dtype={"index": object})
     elif suffix == ".tsv":
         df = pd.read_csv(path, sep="\t", dtype={"index": str})
     elif suffix == ".csv":

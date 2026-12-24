@@ -14,7 +14,7 @@ from ..core.protocols import BankView, ImageEncoder, Selector, TextEncoder
 from ..core.registry import default_registry
 from ..core.types import DemoRecord, Query, SelectionCandidate, SelectionResult
 from ..encoders.cache import EmbeddingCache
-from ..encoders.text import HashTextEncoder
+from ..encoders.text import HashTextEncoder, TfidfTextEncoder
 from ..prompts.ordering import apply_presentation_order, score_map_from_candidates
 from .index import build_vector_index
 
@@ -81,6 +81,8 @@ def _encode_text_records(
 ) -> tuple[np.ndarray, np.ndarray]:
     bank_keys = [_text_cache_key(r.id, r.text) for r in records]
     bank_texts = [r.text for r in records]
+    if isinstance(encoder, TfidfTextEncoder):
+        encoder.fit(bank_texts, cache_dir=cache.cache_dir)
     bank_vecs = cache.get_or_compute(
         modality="text",
         encoder_fingerprint=encoder.fingerprint,
@@ -152,6 +154,8 @@ def run_selector(
         raise SelectionError(f"k must be >= 0, got {k}")
     selector_name = getattr(selector, "name", selector.__class__.__name__)
     if k == 0:
+        if isinstance(selector, QuotaCompositeSelector):
+            selector.validate_k(k)
         return SelectionResult(
             demo_ids=(),
             requested_k=0,
@@ -180,7 +184,7 @@ def run_selector(
         candidates = raw.candidates
         raw_ids = list(raw.demo_ids)
         meta = dict(raw.metadata)
-        req_k = raw.requested_k if raw.requested_k > 0 else k
+        req_k = k
     else:
         raw_ids = [str(x) for x in raw]
         candidates = tuple(
@@ -758,8 +762,16 @@ class QuotaCompositeSelector:
         if not quotas:
             raise SelectionError("QuotaCompositeSelector requires at least one quota slot.")
         self.quotas = [dict(q) for q in quotas]
+        for slot in self.quotas:
+            if type(slot.get("k")) is not int or slot["k"] < 0:
+                raise SelectionError("Every quota needs a non-negative integer k.")
         self.default_selector: Selector = default_selector or RandomSelector()
         self.name = name
+
+    def validate_k(self, k: int) -> None:
+        total = sum(slot["k"] for slot in self.quotas)
+        if total != k:
+            raise SelectionError(f"Quota total {total} does not match requested k={k}.")
 
     def select(
         self,
@@ -773,7 +785,7 @@ class QuotaCompositeSelector:
         used_ids: set[str] = set()
         candidates: list[SelectionCandidate] = []
         slot_reports: list[dict[str, Any]] = []
-        total_requested = sum(int(slot["k"]) for slot in self.quotas)
+        self.validate_k(k)
 
         for slot_idx, slot in enumerate(self.quotas):
             slot_k = int(slot["k"])
@@ -825,12 +837,11 @@ class QuotaCompositeSelector:
                 }
             )
 
-        req_k = total_requested if total_requested > 0 else k
         return SelectionResult(
             demo_ids=tuple(selected_ids),
-            requested_k=req_k,
+            requested_k=k,
             actual_k=len(selected_ids),
-            shortfall=max(0, req_k - len(selected_ids)),
+            shortfall=max(0, k - len(selected_ids)),
             selector_name=self.name,
             seed=seed,
             candidates=tuple(candidates),

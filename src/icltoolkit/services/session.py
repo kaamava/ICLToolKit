@@ -24,11 +24,12 @@ from ..core.types import (
 )
 from ..data.bank import DemoBank
 from ..data.sources import JsonlDataSource
+from ..diagnosis.explain import DEFAULT_PROBES, explain_plan
 from ..diagnosis.perturbations import build_diagnostic_plan, compare_paired_reports
 from ..evaluation.runner import EvaluationRunner, load_predictions, save_predictions, score_predictions
 from ..evaluation.scorers import build_scorer_from_config
 from ..prompts.renderer import PromptRenderer, TraceMode
-from ..retrieval.selectors import build_selector_from_config
+from ..retrieval.selectors import QuotaCompositeSelector, build_selector_from_config
 from ..training.generator import SFTDataGenerator, SFTExportFormat, SupervisionMode
 from .pipeline import ICLPipeline
 
@@ -68,6 +69,11 @@ def split_queries_and_labels(
             if ref is not None:
                 labels[ref.query_id] = ref
     return queries, labels
+
+
+def plan_labels_path(plan: Path) -> Path:
+    """Keep run labels in labels.json and isolate named UI snapshots."""
+    return plan.with_name("labels.json" if plan.name == "plan.json" else f"{plan.name}.labels.json")
 
 
 def _resolve_plan_path(plan_or_dir: str | Path) -> Path:
@@ -181,6 +187,7 @@ class Session:
         retry_uncertain: bool = False,
         dry_run: bool = False,
         config_snapshot: dict[str, Any] | None = None,
+        reuse_saved_labels: bool = True,
     ) -> dict[str, Any]:
         """Evaluate a plan or sweep over shot counts and seeds."""
         active_backend = backend or self.backend
@@ -191,6 +198,9 @@ class Session:
             merged_labels = {**extracted_labels, **(labels or {})}
             shot_list = list(shots) if shots is not None else [k]
             seed_list = list(seeds) if seeds is not None else [42 if seed is None else seed]
+            if isinstance(self.selector, QuotaCompositeSelector):
+                for shot in shot_list:
+                    self.selector.validate_k(shot)
             base_dir = ensure_dir(run_dir) if run_dir is not None else None
 
             matrix_runs: list[dict[str, Any]] = []
@@ -212,13 +222,14 @@ class Session:
                         retry_uncertain=retry_uncertain,
                         dry_run=dry_run,
                         config_snapshot=config_snapshot,
+                        reuse_saved_labels=reuse_saved_labels,
                     )
                     matrix_runs.append(
                         {
                             "name": sub_name,
                             "k": s_k,
                             "seed": s_seed,
-                            "run_dir": str(sub_dir.resolve()) if sub_dir else None,
+                            "run_dir": res["run_dir"],
                             "judge_status": res["manifest"]["judge_status"],
                             "coverage": res["manifest"]["coverage"],
                             "accuracy": res["report"].accuracy if res["report"] else None,
@@ -250,9 +261,15 @@ class Session:
             ep_plan = self.plan(clean_queries, k=k, seed=seed)
 
         out_dir = ensure_dir(run_dir) if run_dir is not None else None
+        if out_dir and dry_run and any((out_dir / name).exists() for name in (
+            "run_manifest.json", "plan.json", "predictions.jsonl", "dry_run_preview.json"
+        )):
+            out_dir = ensure_dir(out_dir / ".previews" / fingerprint(
+                [ep_plan.plan_id, _now_iso()], prefix="preview_"
+            ))
         if any(k != ref.query_id for k, ref in merged_labels.items()):
             raise ConfigError("Reference label IDs do not match their keys.")
-        if out_dir and not merged_labels and (out_dir / "plan.json").exists():
+        if reuse_saved_labels and out_dir and not merged_labels and (out_dir / "plan.json").exists():
             saved = EpisodePlan.from_dict(read_json(out_dir / "plan.json"))
             if saved.plan_id == ep_plan.plan_id and [
                 (e.query.id, e.episode_fingerprint) for e in saved.episodes
@@ -355,7 +372,7 @@ class Session:
             if not p.exists():
                 raise FileNotFoundError(f"Plan file not found for replay: {p}")
             ep_plan = EpisodePlan.from_dict(read_json(p))
-            lbl_path = p.parent / "labels.json"
+            lbl_path = plan_labels_path(p)
             if lbl_path.exists():
                 src_labels = _load_labels(lbl_path)
 
@@ -410,6 +427,27 @@ class Session:
         target = Path(output_file) if output_file else rdir / f"rescore_{active_scorer.name}.json"
         write_json(target, report.to_dict())
         return report
+
+    def explain(
+        self,
+        plan: EpisodePlan,
+        *,
+        labels: dict[str, ReferenceLabel] | None = None,
+        probes: Sequence[str] = DEFAULT_PROBES,
+        backend: ModelBackend | None = None,
+        scorer: Scorer | None = None,
+        output_dir: str | Path | None = None,
+        dry_run: bool = False,
+        max_requests: int | None = None,
+        retry_uncertain: bool = False,
+        thumbnails: bool = False,
+    ) -> dict[str, Any]:
+        """Compare the same queries before and after controlled demonstration edits."""
+        return explain_plan(
+            self, plan, labels=labels, probes=probes, backend=backend, scorer=scorer,
+            output_dir=output_dir, dry_run=dry_run, max_requests=max_requests,
+            retry_uncertain=retry_uncertain, thumbnails=thumbnails,
+        )
 
     def diagnose(
         self,
@@ -539,28 +577,11 @@ class Session:
             raise ConfigError("Config must specify a `bank` section.")
 
         if isinstance(bank_cfg, dict) and bank_cfg.get("load_path"):
+            if set(bank_cfg) - {"name", "load_path"}:
+                raise ConfigError("A saved bank cannot be combined with sampling settings.")
             bank = DemoBank.load(resolve_config_path(bank_cfg["load_path"], cfg))
-        elif isinstance(bank_cfg, dict) and bank_cfg.get("sources"):
+        elif isinstance(bank_cfg, dict) and (bank_cfg.get("sources") or bank_cfg.get("path")):
             spec = BankSpec.from_dict(bank_cfg)
-            bank, _ = DemoBank.build_and_open(spec, base_dir=base_dir)
-        elif isinstance(bank_cfg, dict) and bank_cfg.get("path"):
-            spec = BankSpec.from_dict(
-                {
-                    "name": bank_cfg.get("name", "bank"),
-                    "sources": [
-                        {
-                            "name": bank_cfg.get("name", "default"),
-                            "path": bank_cfg["path"],
-                            "split": bank_cfg.get("split"),
-                            "subset": bank_cfg.get("subset"),
-                            "ids": bank_cfg.get("ids"),
-                        }
-                    ],
-                    "seed": bank_cfg.get("seed", 42),
-                    "deduplicate": bank_cfg.get("deduplicate", True),
-                    "output_dir": bank_cfg.get("output_dir"),
-                }
-            )
             bank, _ = DemoBank.build_and_open(spec, base_dir=base_dir)
         else:
             raise ConfigError("`bank` section must provide `sources`, `path`, or `load_path`.")

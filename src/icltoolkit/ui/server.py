@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import Any
 
 from ..backends.mock import MockBackend
-from ..core.io import ensure_dir, read_json, write_json
+from ..core.io import ensure_dir, read_json, write_json, write_jsonl
 from ..core.types import (
     BankRef,
     DemoRecord,
@@ -28,7 +28,7 @@ from ..prompts.renderer import PromptRenderer
 from ..retrieval.selectors import TextSimilaritySelector
 from ..sample_data import get_sample_path
 from ..services.pipeline import ICLPipeline
-from ..services.session import Session, load_queries_from_config, split_queries_and_labels
+from ..services.session import Session, load_queries_from_config, plan_labels_path, split_queries_and_labels
 
 
 def _load_static_html() -> str:
@@ -54,6 +54,7 @@ class UIController:
         self.mode = mode
         self.bank = bank
         self.plan = plan
+        self.snapshot_only = len(bank) != plan.bank_ref.size
         self.pipeline = pipeline
         self.renderer = PromptRenderer()
         self.source_path = str(Path(source_path).resolve()) if source_path else None
@@ -63,7 +64,6 @@ class UIController:
             else str(Path.cwd() / f"{plan.plan_id}_edited.json")
         )
         self.active_index = 0
-        self.preview_format: str | None = None
         self._labels: dict[str, ReferenceLabel] = dict(labels or {})
         self._predictions_by_fp: dict[tuple[str, str, str], PredictionRecord] = {}
         self._any_prediction_by_ep: dict[str, PredictionRecord] = {}
@@ -132,8 +132,7 @@ class UIController:
 
     def get_state(self) -> dict[str, Any]:
         ep = self.active_episode
-        fmt = self.preview_format or ep.prompt_config.format
-        rendered = self.pipeline.preview(ep, prompt_format=fmt, trace_mode="full")
+        rendered = self.pipeline.preview(ep, trace_mode="full")
         pred_info = self.get_prediction_status(ep)
 
         cand_rank_map = {c.demo_id: (c.rank, c.score, c.details) for c in ep.candidates}
@@ -167,6 +166,8 @@ class UIController:
         ref = self._labels.get(ep.query.id)
         return {
             "mode": self.mode,
+            "snapshot_only": self.snapshot_only,
+            "prediction_backend": getattr(self.pipeline.backend, "name", "unconfigured"),
             "source_path": self.source_path,
             "default_save_path": self.default_save_path,
             "plan": {
@@ -222,7 +223,7 @@ class UIController:
                 ],
                 "transforms": [t.to_dict() for t in ep.transforms],
             },
-            "preview_format": fmt,
+            "preview_format": rendered.format,
             "rendered": rendered.to_dict(),
             "prediction_state": pred_info,
             "candidates": candidate_rows,
@@ -249,6 +250,8 @@ class UIController:
         return self.get_state()
 
     def edit_active(self, action: str, payload: dict[str, Any]) -> dict[str, Any]:
+        if self.snapshot_only:
+            raise ValueError("Only selected examples are available. Open the full bank to edit.")
         ep = self.active_episode
         if action == "add":
             new_ep = self.pipeline.add_demo(ep, str(payload["demo_id"]), position=payload.get("position"))
@@ -272,7 +275,6 @@ class UIController:
             fmt = str(payload["format"])
             if fmt not in ("single_turn_interleaved", "multi_turn_chat"):
                 raise ValueError(f"Unsupported format: {fmt!r}")
-            self.preview_format = fmt
             d = ep.prompt_config.to_dict()
             d["format"] = fmt
             new_ep = self.pipeline.edit_episode(
@@ -291,7 +293,11 @@ class UIController:
         return self.get_state()
 
     def save_plan(self, target_path: str | Path | None = None) -> dict[str, Any]:
+        if self.snapshot_only:
+            raise ValueError("Cannot save a partial snapshot as a full bank.")
         dest = Path(target_path or self.default_save_path).expanduser().resolve()
+        if dest.name == "plan.json" and dest.with_name("run_manifest.json").exists():
+            raise ValueError("Save edits under a new name to preserve the evaluation run.")
         ensure_dir(dest.parent)
         bank_ref = self.plan.bank_ref
         if not bank_ref.path or not Path(bank_ref.path).exists():
@@ -306,17 +312,13 @@ class UIController:
                 metadata=dict(self.plan.metadata),
             )
         write_json(dest, self.plan.to_dict())
-        if self._labels:
-            write_json(dest.parent / "labels.json", {k: v.to_dict() for k, v in self._labels.items()})
+        write_json(plan_labels_path(dest), {k: v.to_dict() for k, v in self._labels.items()})
         valid_preds = [
             p.to_dict()
             for ep in self.plan.episodes
             if (p := self.get_valid_prediction(ep)) is not None
         ]
-        if valid_preds:
-            from ..core.io import write_jsonl
-
-            write_jsonl(dest.parent / f"{dest.stem}_predictions.jsonl", valid_preds)
+        write_jsonl(dest.parent / f"{dest.stem}_predictions.jsonl", valid_preds)
 
         return {
             "saved_path": str(dest),
@@ -387,16 +389,11 @@ class UIController:
     @classmethod
     def for_view(cls, target: str | Path, *, mode: str = "view") -> UIController:
         p = Path(target).resolve()
-        if p.is_dir():
-            plan_file = p / "plan.json"
-            pred_file = p / "predictions.jsonl"
-            lbl_file = p / "labels.json"
-        else:
-            plan_file = p
-            pred_file = p.parent / f"{p.stem}_predictions.jsonl"
-            if not pred_file.exists():
-                pred_file = p.parent / "predictions.jsonl"
-            lbl_file = p.parent / "labels.json"
+        plan_file = p / "plan.json" if p.is_dir() else p
+        pred_file = plan_file.with_name(f"{plan_file.stem}_predictions.jsonl")
+        if plan_file.name == "plan.json" and not pred_file.exists():
+            pred_file = plan_file.with_name("predictions.jsonl")
+        lbl_file = plan_labels_path(plan_file)
 
         if not plan_file.exists():
             raise FileNotFoundError(f"Could not find plan.json at {plan_file}")
@@ -405,9 +402,11 @@ class UIController:
 
         # Without a saved bank, only the demos in the plan can be recovered.
         bank: DemoBank
-        if plan.bank_ref.path and Path(plan.bank_ref.path).exists():
-            bank = DemoBank.load(plan.bank_ref.path, manifest_path=plan.bank_ref.manifest_path)
-        else:
+        try:
+            bank = DemoBank.from_ref(plan.bank_ref)
+            if bank.version != plan.bank_ref.version or len(bank) != plan.bank_ref.size:
+                raise FileNotFoundError("Bank has changed since the run.")
+        except FileNotFoundError:
             seen: dict[str, DemoRecord] = {}
             for ep in plan.episodes:
                 for d in ep.demos:

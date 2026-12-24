@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+import re
+from dataclasses import dataclass, field, fields
 from pathlib import Path
 from typing import Any, Literal
 
@@ -218,6 +219,8 @@ class Sample:
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> Sample:
         parts = _parse_parts_from_record(data)
+        if data.get("parts") is not None and data.get("choices"):
+            parts = append_missing_choices(parts, data["choices"])
         acceptable = data.get("acceptable_answers") or data.get("answers") or ()
         if isinstance(acceptable, str):
             acceptable = (acceptable,)
@@ -239,6 +242,25 @@ class Sample:
             choices=dict(data.get("choices") or {}),
             metadata=_record_metadata(data),
         )
+
+
+def with_choices(text: str, choices: dict[str, str]) -> str:
+    """Append missing options while preserving preformatted question templates."""
+    missing = []
+    for key, value in choices.items():
+        letter = re.escape(str(key))
+        label = rf"(?<!\w)(?:\({letter}\)|\[{letter}\]|{letter}[.):：、])"
+        if not re.search(rf"{label}\s*{re.escape(str(value))}", text):
+            missing.append(f"{key}. {value}")
+    return "\n".join([text, *missing])
+
+
+def append_missing_choices(
+    parts: tuple[ContentPart, ...], choices: dict[str, str]
+) -> tuple[ContentPart, ...]:
+    text = "\n".join(p.text or "" for p in parts if p.type == "text")
+    suffix = with_choices(text, choices)[len(text):]
+    return (*parts, ContentPart.from_text(suffix)) if suffix else parts
 
 
 def _parse_parts_from_record(data: dict[str, Any]) -> tuple[ContentPart, ...]:
@@ -265,12 +287,8 @@ def _parse_parts_from_record(data: dict[str, Any]) -> tuple[ContentPart, ...]:
     if text_val is None:
         text_val = data.get("prompt")
     choices = data.get("choices") or {}
-    if text_val is not None:
-        text_str = str(text_val)
-        if choices and not any(f"{k}." in text_str or f"({k})" in text_str for k in choices):
-            opt_lines = [f"{k}. {v}" for k, v in choices.items()]
-            text_str = text_str + "\n" + "\n".join(opt_lines)
-        parts.append(ContentPart.from_text(text_str))
+    if text_val is not None or choices:
+        parts.append(ContentPart.from_text(with_choices(str(text_val) if text_val is not None else "", choices)))
     elif not parts:
         parts.append(ContentPart.from_text(""))
     return tuple(parts)
@@ -827,7 +845,11 @@ class BankSourceSpec:
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> BankSourceSpec:
+        unknown = set(data) - {f.name for f in fields(cls)} - {"type"}
+        if unknown:
+            raise ValueError(f"Unsupported bank source fields: {sorted(unknown)}")
         ids_raw = data.get("ids")
+        samples = data.get("samples")
         return cls(
             name=str(data.get("name", data.get("path", "source"))),
             path=data.get("path"),
@@ -838,6 +860,9 @@ class BankSourceSpec:
             count=data.get("count"),
             fraction=data.get("fraction"),
             ratio=data.get("ratio"),
+            samples=tuple(
+                s if isinstance(s, Sample) else Sample.from_dict(s) for s in samples
+            ) if samples is not None else None,
             options=dict(data.get("options") or {}),
         )
 
@@ -877,6 +902,18 @@ class BankSpec:
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> BankSpec:
+        bank_fields = {f.name for f in fields(cls)}
+        if "path" in data:
+            if "sources" in data:
+                raise ValueError("Use either bank.path or bank.sources.")
+            source = {key: val for key, val in data.items() if key not in bank_fields}
+            source["name"] = data.get("name", "default")
+            data = {key: val for key, val in data.items() if key in bank_fields}
+            data.setdefault("name", "bank")
+            data["sources"] = [source]
+        unknown = set(data) - bank_fields
+        if unknown:
+            raise ValueError(f"Unsupported bank fields: {sorted(unknown)}")
         sources = tuple(
             s if isinstance(s, BankSourceSpec) else BankSourceSpec.from_dict(s)
             for s in data.get("sources", ())

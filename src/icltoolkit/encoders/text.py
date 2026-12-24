@@ -5,10 +5,12 @@ import math
 import re
 from collections import Counter
 from collections.abc import Sequence
+from pathlib import Path
 
 import numpy as np
 
 from ..core.fingerprint import fingerprint
+from ..core.io import read_json, write_json
 from ..core.registry import default_registry
 
 _TOKEN_RE = re.compile(r"[A-Za-z0-9_]+|[\u4e00-\u9fff]")
@@ -61,13 +63,17 @@ class HashTextEncoder:
 
 
 class TfidfTextEncoder:
-    """Use TF-IDF after fitting and feature hashing before fitting."""
+    """Fit only on eligible demonstrations and reuse a corpus-specific vocabulary."""
 
     def __init__(self, *, dim: int = 1024, include_bigrams: bool = True) -> None:
         self.dim = int(dim)
         self.include_bigrams = bool(include_bigrams)
-        self._vocab: dict[str, int] | None = None
+        if self.dim <= 0:
+            raise ValueError("TF-IDF dimension must be positive.")
+        self._vocab: dict[str, int] = {}
         self._idf: np.ndarray | None = None
+        self._corpus_key: str | None = None
+        self._fingerprint = "tfidf_unfitted"
 
     @property
     def name(self) -> str:
@@ -75,34 +81,41 @@ class TfidfTextEncoder:
 
     @property
     def fingerprint(self) -> str:
-        vocab_fp = fingerprint(sorted(self._vocab.items()), length=8) if self._vocab else "unfit"
-        return fingerprint(
-            {
-                "encoder": self.name,
-                "dim": self.dim,
-                "include_bigrams": self.include_bigrams,
-                "vocab": vocab_fp,
-            },
-            prefix="txt_",
-            length=16,
-        )
+        return self._fingerprint
 
-    def fit(self, corpus: Sequence[str]) -> TfidfTextEncoder:
-        df: Counter[str] = Counter()
-        for doc in corpus:
-            df.update(set(_tokenize(doc, include_bigrams=self.include_bigrams)))
-        most_common = sorted(df.items(), key=lambda kv: (-kv[1], kv[0]))[: self.dim]
-        self._vocab = {tok: idx for idx, (tok, _) in enumerate(most_common)}
-        n_docs = max(1, len(corpus))
-        self._idf = np.array(
-            [math.log((1.0 + n_docs) / (1.0 + freq)) + 1.0 for _, freq in most_common],
-            dtype=np.float32,
-        )
+    def fit(self, corpus: Sequence[str], *, cache_dir: Path | None = None) -> TfidfTextEncoder:
+        key = fingerprint([self.name, 1, self.dim, self.include_bigrams, list(corpus)], length=32)
+        path = Path(cache_dir) / "text" / f"{key}.tfidf.json" if cache_dir else None
+        if key == self._corpus_key and (path is None or path.is_file()):
+            return self
+        if path and path.is_file():
+            state = read_json(path)
+            if state.get("corpus") != key:
+                raise ValueError("Cached TF-IDF corpus mismatch.")
+            tokens, weights = state["tokens"], state["idf"]
+        else:
+            df: Counter[str] = Counter()
+            for doc in corpus:
+                df.update(set(_tokenize(doc, include_bigrams=self.include_bigrams)))
+            tokens = sorted(df, key=lambda t: (-df[t], t))[:self.dim]
+            weights = [math.log((1 + len(corpus)) / (1 + df[t])) + 1 for t in tokens]
+        if not tokens or len(tokens) != len(set(tokens)) or len(tokens) != len(weights):
+            raise ValueError("TF-IDF needs a nonempty vocabulary and one IDF per token.")
+        idf = np.asarray(weights, dtype=np.float32)
+        if idf.ndim != 1 or not np.isfinite(idf).all() or (idf <= 0).any():
+            raise ValueError("Invalid TF-IDF weights.")
+        state = {"corpus": key, "tokens": tokens, "idf": idf.tolist()}
+        if path and not path.is_file():
+            write_json(path, state)
+        self._vocab = {tok: idx for idx, tok in enumerate(tokens)}
+        self._idf = idf
+        self._corpus_key = key
+        self._fingerprint = fingerprint(state, prefix="tfidf_", length=32)
         return self
 
     def encode_texts(self, texts: Sequence[str]) -> np.ndarray:
-        if self._vocab is None or self._idf is None:
-            return HashTextEncoder(dim=self.dim, include_bigrams=self.include_bigrams).encode_texts(texts)
+        if self._idf is None:
+            raise ValueError("Fit TF-IDF on eligible demonstrations before encoding.")
         mat = np.zeros((len(texts), len(self._vocab)), dtype=np.float32)
         for row_idx, text in enumerate(texts):
             counts = Counter(_tokenize(text, include_bigrams=self.include_bigrams))

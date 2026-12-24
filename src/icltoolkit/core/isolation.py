@@ -34,11 +34,14 @@ class ResourceIndex:
 
     def __init__(self, records: Iterable[Record]) -> None:
         self._parent: dict[str, str] = {}
+        self._aliases: dict[str, set[str]] = defaultdict(set)
         sizes: dict[str, int] = {}
         ids: set[str] = set()
         for item in records:
             ids.add(item.id)
             root = f"item:{item.id}"
+            if "source_local_id" in item.metadata:
+                self._aliases[f"item:{item.metadata['source_local_id']}"].add(root)
             for key in resource_keys(item):
                 root, other = self._find(root), self._find(key)
                 if root == other:
@@ -78,6 +81,9 @@ class ResourceIndex:
         keys = {f"item:{x}" for x in ids} | {f"group:{x}" for x in groups}
         for item in held_out:
             keys.update(resource_keys(item, include_id=include_id))
+        # A bare local ID excludes all its aliases without connecting unrelated sources.
+        for key in list(keys):
+            keys.update(self._aliases.get(key, ()))
         excluded: set[str] = set()
         for root in {self._find(key) for key in keys}:
             excluded.update(self._members.get(root, ()))

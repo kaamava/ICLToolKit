@@ -7,9 +7,10 @@ from pathlib import Path
 from typing import Any
 
 from .backends import build_backend_from_config
-from .core.config import load_config, resolve_config_path
+from .core.config import load_config
 from .core.types import BankSpec
 from .data.bank import DemoBank
+from .diagnosis import DEFAULT_PROBES, PROBES
 from .services.session import (
     Session,
     load_queries_from_config,
@@ -30,14 +31,14 @@ def _cmd_run(args: argparse.Namespace) -> int:
     trace_mode = args.trace_mode or trace_cfg.get("mode", "off")
     trace_sample_rate = int(trace_cfg.get("sample_rate", 10))
 
-    shots = [int(x) for x in args.shots] if args.shots else eval_cfg.get("shots")
-    seeds = [int(x) for x in args.seeds] if args.seeds else eval_cfg.get("seeds")
+    shots = args.shots if args.shots is not None or args.k is not None else eval_cfg.get("shots")
+    seeds = args.seeds if args.seeds is not None or args.seed is not None else eval_cfg.get("seeds")
     k = int(args.k if args.k is not None else eval_cfg.get("k", cfg.get("k", 2)))
     seed = int(args.seed if args.seed is not None else eval_cfg.get("seed", cfg.get("seed", 42)))
 
     run_dir = args.output_dir or eval_cfg.get("output_dir") or cfg.get("output_dir")
     if run_dir is not None:
-        run_dir = str(resolve_config_path(str(run_dir), cfg)) if not Path(run_dir).is_absolute() else str(run_dir)
+        run_dir = Path(run_dir).expanduser().resolve()
 
     res = session.evaluate(
         queries,
@@ -89,11 +90,13 @@ def _cmd_run(args: argparse.Namespace) -> int:
 
 def _cmd_bank_build(args: argparse.Namespace) -> int:
     cfg = load_config(args.config)
-    bank_cfg = dict(cfg.get("bank") or cfg)
+    bank_cfg = dict(cfg.get("bank") or {k: v for k, v in cfg.items() if not k.startswith("_")})
     if args.output_dir:
         bank_cfg["output_dir"] = args.output_dir
     if args.num_workers is not None:
         bank_cfg["num_workers"] = args.num_workers
+    if bank_cfg.get("output_dir"):
+        bank_cfg["output_dir"] = str(Path(bank_cfg["output_dir"]).expanduser().resolve())
     spec = BankSpec.from_dict(bank_cfg)
     base_dir = Path(cfg["_config_dir"]) if cfg.get("_config_dir") else None
     ref = DemoBank.build(spec, base_dir=base_dir)
@@ -202,8 +205,7 @@ def _cmd_generate(args: argparse.Namespace) -> int:
     ]
 
     out_dir = args.output_dir or sft_cfg.get("output_dir") or "runs/sft_export"
-    if not Path(out_dir).is_absolute():
-        out_dir = str(resolve_config_path(str(out_dir), cfg))
+    out_dir = Path(out_dir).expanduser().resolve()
 
     manifest = session.export(
         train_samples,
@@ -234,6 +236,39 @@ def _cmd_generate(args: argparse.Namespace) -> int:
     return 0 if all(v["valid"] for v in validations.values()) else 1
 
 
+def _cmd_explain(args: argparse.Namespace) -> int:
+    session, cfg = Session.from_config(args.config)
+    queries, labels = load_queries_from_config(cfg)
+    options = cfg.get("explanation") or {}
+    defaults = {**cfg, **(cfg.get("evaluation") or {}), **(cfg.get("diagnosis") or {}), **options}
+    if args.limit is not None:
+        if args.limit < 1:
+            raise ValueError("--limit must be positive.")
+        queries = queries[:args.limit]
+    plan = session.plan(
+        queries,
+        k=int(args.k if args.k is not None else defaults.get("k", 2)),
+        seed=int(args.seed if args.seed is not None else defaults.get("seed", 42)),
+    )
+    dest = Path(args.output_dir or options.get("output_dir", "runs/explain")).expanduser().resolve()
+    report = session.explain(
+        plan, labels=labels, probes=args.probes or options.get("probes", DEFAULT_PROBES),
+        max_requests=args.max_requests if args.max_requests is not None else options.get("max_requests"),
+        output_dir=dest, dry_run=args.dry_run, retry_uncertain=args.retry_uncertain,
+        thumbnails=args.thumbnails,
+    )
+    if not args.dry_run:
+        report["interventions"] = [
+            {k: v for k, v in group.items() if k != "rows"} for group in report["interventions"]
+        ]
+        report["report"] = str(dest / "explanation.json")
+        report["html"] = str(dest / "explanation.html")
+    _print_json(report)
+    if args.dry_run:
+        return 0
+    return int(report["baseline_ok"] != report["queries"] or any(g["failed"] for g in report["interventions"]))
+
+
 def _cmd_diagnose(args: argparse.Namespace) -> int:
     session, cfg = Session.from_config(args.config)
     queries, labels = load_queries_from_config(cfg)
@@ -248,8 +283,7 @@ def _cmd_diagnose(args: argparse.Namespace) -> int:
         )
     )
     out_dir = args.output_dir or diag_cfg.get("output_dir") or "runs/diagnose"
-    if not Path(out_dir).is_absolute():
-        out_dir = str(resolve_config_path(str(out_dir), cfg))
+    out_dir = Path(out_dir).expanduser().resolve()
 
     baseline_plan = session.plan(queries, k=k, seed=seed)
     res = session.diagnose(
@@ -303,10 +337,12 @@ def build_parser() -> argparse.ArgumentParser:
     p_run = sub.add_parser("run", help="Build bank, select demos, infer, and evaluate from a YAML recipe.")
     p_run.add_argument("config", help="Path to YAML recipe file.")
     p_run.add_argument("--output-dir", "-o", default=None, help="Directory to save run artifacts.")
-    p_run.add_argument("--k", type=int, default=None, help="Override shot count.")
-    p_run.add_argument("--seed", type=int, default=None, help="Override seed.")
-    p_run.add_argument("--shots", type=int, nargs="+", default=None, help="Run multi-shot sweep (e.g. --shots 0 2).")
-    p_run.add_argument("--seeds", type=int, nargs="+", default=None, help="Run multi-seed sweep.")
+    shot_group = p_run.add_mutually_exclusive_group()
+    seed_group = p_run.add_mutually_exclusive_group()
+    shot_group.add_argument("--k", type=int, default=None, help="Override shot count.")
+    seed_group.add_argument("--seed", type=int, default=None, help="Override seed.")
+    shot_group.add_argument("--shots", type=int, nargs="+", default=None, help="Run multi-shot sweep (e.g. --shots 0 2).")
+    seed_group.add_argument("--seeds", type=int, nargs="+", default=None, help="Run multi-seed sweep.")
     p_run.add_argument("--trace-mode", choices=["off", "summary", "sample", "full"], default=None)
     p_run.add_argument("--dry-run", action="store_true", help="Plan and validate prompts without calling model.")
     p_run.add_argument("--no-resume", action="store_true", help="Ignore existing checkpoint predictions.")
@@ -364,6 +400,19 @@ def build_parser() -> argparse.ArgumentParser:
     p_gen.add_argument("--output-dir", "-o", default=None)
     p_gen.add_argument("--validate", action="store_true", help="Read back and verify exported SFT files.")
     p_gen.set_defaults(func=_cmd_generate)
+
+    explain = sub.add_parser("explain", help="Measure response changes under controlled demo interventions.")
+    explain.add_argument("config", help="YAML recipe with bank, queries and backend.")
+    explain.add_argument("--output-dir", "-o")
+    explain.add_argument("--probes", nargs="+", choices=PROBES)
+    explain.add_argument("--k", type=int)
+    explain.add_argument("--seed", type=int)
+    explain.add_argument("--limit", type=int, help="Use only the first N queries.")
+    explain.add_argument("--dry-run", action="store_true", help="Count requests without model inference.")
+    explain.add_argument("--max-requests", type=int, help="Reject larger plans before inference.")
+    explain.add_argument("--retry-uncertain", action="store_true")
+    explain.add_argument("--thumbnails", action="store_true", help="Embed local image previews in the HTML report.")
+    explain.set_defaults(func=_cmd_explain)
 
     p_diag = sub.add_parser("diagnose", help="Run diagnostic perturbations and paired per-query comparisons.")
     p_diag.add_argument("config", help="Path to diagnose YAML recipe.")

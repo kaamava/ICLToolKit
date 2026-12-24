@@ -58,7 +58,7 @@
   <div class="row">
     <input id="savePathInput" type="text" style="width:260px" placeholder="Path to save modified plan JSON" />
     <button class="btn primary" onclick="savePlan()">Save Version</button>
-    <button class="btn" onclick="runPredict()">Run Predict</button>
+    <button id="predict" class="btn" onclick="runPredict()">Run Predict</button>
   </div>
 </header>
 
@@ -154,10 +154,12 @@ function replaceAt(index) {
 function render() {
   if (!STATE) return;
   const ep = STATE.active_episode;
-  document.getElementById('modeBadge').textContent = STATE.mode;
+  document.getElementById('modeBadge').textContent = STATE.snapshot_only ? 'Read only · selected examples' : STATE.mode;
+  document.getElementById('predict').textContent = 'Run Predict · ' + STATE.prediction_backend;
   document.getElementById('versionBadge').textContent = 'ep v' + ep.version + ' · plan v' + STATE.plan.version;
   document.getElementById('fpBadge').textContent = ep.episode_fingerprint;
   document.getElementById('formatSelect').value = STATE.preview_format;
+  document.getElementById('formatSelect').disabled = STATE.snapshot_only;
 
   const epSel = document.getElementById('episodeSelect');
   epSel.innerHTML = '';
@@ -191,9 +193,10 @@ function render() {
       <div style="margin:6px 0;font-size:12px">${escapeHtml(c.text)}</div>
       <div class="row">
         <span class="badge ok">Ans: ${escapeHtml(c.answer)}</span>
-        <button class="btn" onclick="edit('add', { demo_id: '${c.id}' })">${c.selected ? 'Added' : '+ Add'}</button>
+        <button class="btn" type="button">${c.selected ? 'Added' : '+ Add'}</button>
       </div>
     `;
+    div.querySelector('button').onclick = () => edit('add', {demo_id: c.id});
     cPane.appendChild(div);
   });
 
@@ -265,6 +268,8 @@ function render() {
     box.innerHTML = body;
     pvPane.appendChild(box);
   });
+  document.querySelectorAll('#candidatesPane button, #episodePane button, button.primary, #savePathInput')
+    .forEach(el => { el.disabled = STATE.snapshot_only; });
 }
 
 function escapeHtml(s) {

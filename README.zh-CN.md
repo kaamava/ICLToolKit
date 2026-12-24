@@ -8,7 +8,7 @@
 
 ICLToolKit 把待回答的问题、按顺序排列的示例和提示词配置保存为一个 **Episode**。你可以查看渲染后的提示词，只改动其中一条示例，或让不同模型参考同一组示例作答。构造监督微调（SFT）数据时，也可以复用这套示例库。
 
-[快速上手](#快速上手) · [模块介绍](#模块介绍) · [使用自己的数据](#使用自己的数据) · [评测与重放](#评测与重放) · [模型 API](#模型-api) · [VLMEvalKit](#vlmevalkit) · [导出 SFT 数据](#导出-sft-数据)
+[快速上手](#快速上手) · [模块介绍](#模块介绍) · [使用自己的数据](#使用自己的数据) · [评测与重放](#评测与重放) · [可解释性分析](#可解释性分析) · [模型 API](#模型-api) · [VLMEvalKit](#vlmevalkit) · [导出 SFT 数据](#导出-sft-数据)
 
 ## 快速上手
 
@@ -54,7 +54,7 @@ icl view runs/offline
 | 检查单道题 | `ICLPipeline` · [提示词](src/icltoolkit/prompts/) · [可视化界面](src/icltoolkit/ui/) | 预览消息、替换示例、核对图片顺序、保存修改。 |
 | 批量评测 | `Session` · [评测模块](src/icltoolkit/evaluation/) | 比较不同示例数和随机种子，断点续跑，重放计划或重新评分。 |
 | 接入模型 | [推理后端](src/icltoolkit/backends/) · [VLMEvalKit 适配器](src/icltoolkit/integrations/vlmevalkit/) | 使用离线模拟后端、兼容 API 或基准测试的原生模型。 |
-| 诊断模型行为 | [诊断模块](src/icltoolkit/diagnosis/) | 在同一批题目上打乱示例顺序、交换答案或图片、移除示例图片，逐题比较结果。 |
+| 诊断模型行为 | [诊断模块](src/icltoolkit/diagnosis/) | 逐题分析示例位置、模态和图文配对对结果的影响，按 token 区间统计开放模型的注意力。 |
 | 准备训练数据 | [SFT 生成器](src/icltoolkit/training/) | 混合多种数据构造策略，选择参与监督的回答，校验导出文件。 |
 
 ### 用 Python 复现图文示例
@@ -112,8 +112,8 @@ icl run shapes.yaml -o "$PWD/runs/shapes"
 针对 `blue-2`，图像选择器会找出 `blue-1`，模拟后端返回 `square`。换用自己的数据时，请注意以下三点。
 
 - **输入格式**　纯文本用 `text`，单图用 `image`，多图用 `images`，需要指定图文交错顺序时用 `parts`。图片相对路径以 JSONL 文件所在目录为起点。示例需要 `answer`。评测题的答案可省略，提供时会单独保存用于评分。
-- **数据隔离**　不同来源的记录应使用全局唯一 ID。同一文档的不同页面或裁剪图可共用 `group_id`。工具还会逐张检查本地图片内容。远程图片请使用稳定的 URL 或显式图片 ID。
-- **多源混合**　在 `bank.sources` 中按 `split`、`subset` 或 `ids` 筛选。每个来源可选 `count`、`fraction`、`ratio` 中的一种分配方式。[混合建库配方](recipes/bank.yaml)先从 12 个名额中固定分配 2 个，再按 7:3 分配剩余的 10 个。
+- **数据隔离**　评测题的 ID 必须唯一。若不同来源或划分的示例 ID 重名，示例库会把冲突项改为 `source::split::id`，保留原始 ID 用于排除检查。同一文档的不同页面或裁剪图可共用 `group_id`。工具还会逐张检查本地图片内容。远程图片请使用稳定的 URL 或显式图片 ID。
+- **多源混合**　在 `bank.sources` 中按 `split`、`subset` 或 `ids` 筛选。单源 `bank.path` 支持同样的筛选和采样选项。每个来源可选 `count`、`fraction`、`ratio` 中的一种分配方式。使用比例时需要指定 `total_size`。[混合建库配方](recipes/bank.yaml)先从 12 个名额中固定分配 2 个，再按 7:3 分配剩余的 10 个。
 
 ```bash
 icl bank build recipes/bank.yaml -o "$PWD/runs/bank"
@@ -132,6 +132,8 @@ icl bank build recipes/bank.yaml -o "$PWD/runs/bank"
 | 为每道题分配来自不同数据源的示例数量 | `quota` |
 
 筛选后候选不足时，可以在计划中查看实际示例数 `actual_k` 和缺少的数量 `shortfall`。接入自己的排序方法可参考[自定义选择器示例](examples/custom_selector_plugin.py)。
+
+每道题的配额总和必须等于请求的示例数。要使用 TF-IDF，可设置 `selector: {type: text_sim, text_encoder: tfidf, cache_dir: .icltoolkit_cache}`。拟合只使用筛选后允许参与检索的示例文本。缓存会按语料分别保存词表和 IDF 权重。
 
 离线配方使用 `histogram` 和 `hash`。视觉选择器未指定图像编码器时，默认使用 `openai/clip-vit-large-patch14`。运行 `python -m pip install ".[vision]"` 安装 CLIP 相关依赖。Sentence Transformers 和 FAISS 对应的安装选项分别是 `.[text]` 和 `.[faiss]`。首次调用预训练模型时可能需要下载权重。
 
@@ -154,7 +156,9 @@ icl rescore runs/eval/k2_seed42 --scorer exact_match
 icl diagnose recipes/diagnose.yaml -o "$PWD/runs/diagnosis"
 ```
 
-打开 `runs/eval/sweep_summary.json`，比较分数前先看覆盖率 **coverage** 和评分状态 **judge_status**。内置模拟后端在 0-shot 时没有可复制的答案，因此这两组会显示 `partial`。内置 `vqa` 使用简化的一致性评分。需要官方指标时，请使用对应基准的原生评测器。
+打开 `runs/eval/sweep_summary.json`，比较分数前先看覆盖率 **coverage** 和评分状态 **judge_status**。内置模拟后端在 0-shot 时没有可复制的答案，因此这两组会显示 `partial`。当 `acceptable_answers` 包含 10 票时，`vqa` 对[十组留一评分](https://visualqa.org/evaluation.html)求平均。请保留重复的标注，命中 3 票得 0.9 分。其他长度按归一化后的可接受答案匹配。看软分用 `mean_score`，看获得满分的样本比例用 `accuracy`。正式结果请使用基准原生的归一化和评测流程。
+
+`icl run` 的相对输出路径以当前工作目录为起点。显式传入的 `--k` 和 `--seed` 分别覆盖 YAML 中相应的扫描列表。同一参数的单数和复数形式不能同时指定。在已有运行目录中预览时，输出会写入 `.previews/`。移动界面另存的计划时，请将 `trial.json` 和对应的 `trial.json.labels.json` 一起移动。普通运行目录仍然使用 `labels.json`。
 
 | 单次运行的文件 | 用途 |
 |---|---|
@@ -164,6 +168,52 @@ icl diagnose recipes/diagnose.yaml -o "$PWD/runs/diagnosis"
 | `run_manifest.json` | 核对模型、推理指纹、配置和覆盖率。 |
 
 用 `--dry-run` 在推理前预览请求。设置 `--trace-mode sample` 可抽样记录渲染细节，设为 `off` 可关闭跟踪。每个运行目录同一时间只用一个进程写入。
+
+## 可解释性分析
+
+**哪一条示例改变了答案？** 从 0.1.2 开始，`icl explain` 会固定已选示例，在相同问题上做配对干预。可以先用内置的离线模拟模型体验。
+
+```bash
+icl explain recipes/diagnose.yaml --dry-run
+icl explain recipes/diagnose.yaml --max-requests 30 --thumbnails -o runs/explain
+```
+
+本地打开 `runs/explain/explanation.html`，依次选择 **Remove example · #1** 和 **#2**。模拟模型会复制第一条示例的答案。去掉第一条后平均分下降 1.00，去掉第二条后分数不变。选择题目可以核对原始示例和干预前后的预测。逐题数据保存在 `explanation.json`。
+
+- `leave_one_out` 逐条移除示例。`remove_image` 和 `remove_text` 分别移除指定示例的输入图片或文字，保留答案。位置从 1 开始计数，查询内容保持不变。
+- `reverse_order` 反转顺序。`swap_images` 和 `swap_answers` 在选中的示例之间循环交换图片或答案。交换图片需要至少两条含图示例，且各条的图片数量相等。可以显式选择 `zero_shot`，对照只保留查询的结果。
+- **分数下降量**等于基线分减去干预后得分，只统计两边都成功评分的题目。**预测变化率**比较两次成功预测去掉首尾空白后的文本，无标签时也能计算。输入无变化、移除后示例输入为空、请求失败时不计入有效配对。缺失分数显示为短横线。移除最后一条示例也会移除 ICL 指令。
+- 用 `--limit 10` 和 `--probes leave_one_out swap_images` 缩小实验规模。`--dry-run` 预估缓存复用前的预测次数，`--max-requests` 在推理前检查该上限。网络重试和独立裁判调用可能另行计费。默认不嵌入本地图片，使用 `--thumbnails` 可添加缩略图。实验产物仍包含提示词和预测，分享前请检查内容。
+
+```python
+from icltoolkit import Session
+from icltoolkit.services.session import load_queries_from_config
+
+session, cfg = Session.from_config("recipes/diagnose.yaml")
+queries, labels = load_queries_from_config(cfg)
+plan = session.plan(queries, k=2, seed=42)
+report = session.explain(
+    plan, labels=labels, probes=["leave_one_out", "remove_image"],
+    max_requests=15, output_dir="runs/positions",
+)
+for group in report["interventions"]:
+    print(group["key"], group["paired"], group["mean_score_drop"])
+```
+
+### 按 token 区间分析注意力
+
+若模型能导出注意力，请传入形状为 `[..., query_tokens, key_tokens]` 的 softmax 后概率。根据处理器**展开图像后的实际 token 序列**划分互不重叠、从 0 开始的左闭右开区间。下面使用合成权重。默认取最后一个查询位置，也可用 `query_rows=[...]` 指定多个位置取平均。输出保留层和注意力头维度，未分配的概率归入 `other`。
+
+```python
+import numpy as np
+from icltoolkit import attention_by_span
+
+weights = np.array([[[0.1, 0.2, 0.4, 0.1, 0.2]]])
+mass = attention_by_span(weights, {"demo_image": (0, 2), "demo_answer": (2, 3)})
+print(mass["demo_image"], mass["demo_answer"], mass["other"])
+```
+
+注意力总量描述概率如何分布。分析机制时，建议对照输入干预的结果，并考虑区间长度、位置移动和生成随机性。
 
 ## 模型 API
 
@@ -250,7 +300,7 @@ icl generate recipes/sft.yaml --validate -o "$PWD/runs/sft"
 
 ## 开发与测试
 
-请在完整的开发仓库根目录运行测试。发行包不包含测试文件。
+以下命令仅适用于包含 `tests/` 的开发副本。公开源码和安装包均不含测试目录。
 
 ```bash
 python -m pip install -e ".[dev,vlmeval]"

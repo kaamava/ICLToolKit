@@ -141,7 +141,7 @@ class MCQScorer:
 
 
 class VQAScorer:
-    """Use normalized matching and cap agreement at three matching annotations."""
+    """Average agreement across ten leave-one-out panels, or match a list of aliases."""
 
     name = "vqa"
 
@@ -152,15 +152,17 @@ class VQAScorer:
         reference: ReferenceLabel,
     ) -> ScoreRecord:
         pred = normalize_text(prediction.prediction)
-        if reference.acceptable_answers and len(reference.acceptable_answers) >= 3:
-            norm_refs = [normalize_text(a) for a in reference.acceptable_answers]
-            matches = sum(1 for a in norm_refs if a == pred)
-            score = min(1.0, matches / 3.0)
-            ok = score >= 1.0
+        answers = [normalize_text(a) for a in reference.acceptable_answers]
+        details = {"normalized_prediction": pred}
+        if len(answers) == 10:
+            hits = answers.count(pred)
+            # Each matching annotator leaves one fewer match in their panel.
+            score = sum(min(3, hits - int(a == pred)) for a in answers) / 30
+            details.update(protocol="leave_one_out", matches=hits)
         else:
-            targets = {normalize_text(reference.answer), *(normalize_text(a) for a in reference.acceptable_answers)}
-            ok = pred in targets
-            score = 1.0 if ok else 0.0
+            score = float(pred in {normalize_text(reference.answer), *answers})
+            details.update(protocol="normalized_alias")
+        ok = score == 1.0
         return ScoreRecord(
             episode_id=episode.episode_id,
             query_id=episode.query.id,
@@ -169,7 +171,7 @@ class VQAScorer:
             correct=ok,
             prediction=prediction.prediction,
             reference=reference.answer,
-            details={"normalized_prediction": pred},
+            details=details,
         )
 
 

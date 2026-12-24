@@ -8,7 +8,7 @@ In-context learning (ICL) gives a model a few worked examples, called *demonstra
 
 ICLToolKit records the query, ordered demonstrations, and prompt settings as an **Episode**. You can inspect the rendered prompt, change one example, or replay the same selection on another model. The same demonstration bank can also supply examples for supervised fine-tuning (SFT).
 
-[Quickstart](#quickstart) · [Modules](#modules) · [Your own data](#your-own-data) · [Evaluation](#evaluation) · [Model APIs](#model-apis) · [VLMEvalKit](#vlmevalkit) · [SFT export](#sft-export)
+[Quickstart](#quickstart) · [Modules](#modules) · [Your own data](#your-own-data) · [Evaluation](#evaluation) · [Interpretability](#interpretability) · [Model APIs](#model-apis) · [VLMEvalKit](#vlmevalkit) · [SFT export](#sft-export)
 
 ## Quickstart
 
@@ -54,7 +54,7 @@ The [two-shot recipe](recipes/offline.yaml) gives both customer requests the sam
 | Inspect a query | `ICLPipeline` · [prompts](src/icltoolkit/prompts/) · [UI](src/icltoolkit/ui/) | Preview messages, replace demos, check image order, and save edits. |
 | Evaluate a batch | `Session` · [evaluation](src/icltoolkit/evaluation/) | Compare shot counts and seeds, resume requests, replay a plan, or rescore predictions. |
 | Connect a model | [Backends](src/icltoolkit/backends/) · [VLMEvalKit adapter](src/icltoolkit/integrations/vlmevalkit/) | Use the offline mock, a compatible API, or a native benchmark model. |
-| Diagnose behavior | [Diagnosis](src/icltoolkit/diagnosis/) | Compare the same queries after shuffling examples, swapping answers or images, or dropping demo images. |
+| Diagnose behavior | [Diagnosis](src/icltoolkit/diagnosis/) | Measure the effect of individual examples, modalities and ordering. Inspect token-span attention for open models. |
 | Prepare training data | [SFT generator](src/icltoolkit/training/) | Mix transformations, choose supervised turns, and validate exported records. |
 
 ### Reproduce the visual example in Python
@@ -112,8 +112,8 @@ icl run shapes.yaml -o "$PWD/runs/shapes"
 The image selector retrieves `blue-1` for `blue-2`. The mock backend returns `square`. Use the same layout for your own dataset.
 
 - For **text and image inputs**, use `text` for text alone, `image` for one file, `images` for several, or `parts` for explicit interleaving. Relative image paths start at the JSONL file's directory. Demonstrations need an `answer`. Query answers are optional and kept separate for scoring.
-- For **data isolation**, give records unique IDs across sources. Use a common `group_id` for pages or crops from one document. The toolkit also checks individual local image contents. Use stable URLs or explicit image IDs for remote media.
-- For **mixed banks**, use `bank.sources` to filter by `split`, `subset`, or `ids`. Set one of `count`, `fraction`, or `ratio` per source. The [mixed-bank recipe](recipes/bank.yaml) reserves 2 of 12 slots, then splits the remaining 10 in a 7:3 ratio.
+- For **data isolation**, use unique query IDs. When sources or splits reuse a demo ID, the bank qualifies the conflicting IDs as `source::split::id` and retains the local ID for exclusion checks. Use a common `group_id` for pages or crops from one document. The toolkit also checks individual local image contents. Use stable URLs or explicit image IDs for remote media.
+- For **mixed banks**, use `bank.sources` to filter by `split`, `subset`, or `ids`. The same filters and sampling options work with a single `bank.path`. Choose one of `count`, `fraction`, or `ratio` per source. Ratios require `total_size`. The [mixed-bank recipe](recipes/bank.yaml) reserves 2 of 12 slots, then splits the remaining 10 in a 7:3 ratio.
 
 ```bash
 icl bank build recipes/bank.yaml -o "$PWD/runs/bank"
@@ -132,6 +132,8 @@ Reuse the saved bank with `bank: {load_path: runs/bank}` in a root-level recipe.
 | Allocate examples by source for each query | `quota` |
 
 Check `actual_k` and `shortfall` in the plan when filtering leaves too few candidates. To add your own ranking method, see the [custom selector example](examples/custom_selector_plugin.py).
+
+Per-query quotas must add up to the requested shot count. For TF-IDF, set `selector: {type: text_sim, text_encoder: tfidf, cache_dir: .icltoolkit_cache}`. Fitting uses only eligible demonstration text. The cache stores the vocabulary and IDF weights separately for each corpus.
 
 The offline recipes use `histogram` and `hash`. Visual selectors default to `openai/clip-vit-large-patch14` when no image encoder is specified. Run `python -m pip install ".[vision]"` for CLIP. Use `.[text]` for Sentence Transformers and `.[faiss]` for FAISS. Model weights may download on first use.
 
@@ -154,7 +156,9 @@ icl rescore runs/eval/k2_seed42 --scorer exact_match
 icl diagnose recipes/diagnose.yaml -o "$PWD/runs/diagnosis"
 ```
 
-Start with `runs/eval/sweep_summary.json`. Check **coverage** and **judge_status** before comparing scores. The sample mock has no answer to copy at zero shots, so those runs report `partial`. The built-in `vqa` scorer uses simplified agreement. Use the benchmark's native evaluator for official metrics.
+Start with `runs/eval/sweep_summary.json`. Check **coverage** and **judge_status** before comparing scores. The sample mock has no answer to copy at zero shots, so those runs report `partial`. With ten entries in `acceptable_answers`, `vqa` averages agreement over the [ten leave-one-out panels](https://visualqa.org/evaluation.html). Keep repeated votes. Three matches give 0.9. Other lengths use normalized alias matching. Compare `mean_score` for partial credit and `accuracy` for the fraction receiving full credit. Use the benchmark evaluator for official normalization and metrics.
+
+`icl run` resolves relative output paths from the working directory. Explicit `--k` and `--seed` replace the corresponding YAML sweep axes. Use either the singular or plural flag for each axis. A dry run against a populated run directory writes under `.previews/`. Keep a named UI plan such as `trial.json` with its `trial.json.labels.json` file when moving it. Ordinary run directories keep `labels.json`.
 
 | File in a single run | Use it to |
 |---|---|
@@ -164,6 +168,52 @@ Start with `runs/eval/sweep_summary.json`. Check **coverage** and **judge_status
 | `run_manifest.json` | Check the model, inference fingerprint, configuration, and coverage. |
 
 Use `--dry-run` to preview requests without inference. Use `--trace-mode sample` for occasional render details or `off` to disable traces. Each run directory should have one writer.
+
+## Interpretability
+
+**Which example changes the answer?** In 0.1.2, `icl explain` freezes the selected examples and runs paired interventions against the same queries. Try the bundled offline model first.
+
+```bash
+icl explain recipes/diagnose.yaml --dry-run
+icl explain recipes/diagnose.yaml --max-requests 30 --thumbnails -o runs/explain
+```
+
+Open `runs/explain/explanation.html` locally. Select **Remove example · #1**, then **#2**. The mock copies the first answer. Removing the first example lowers the mean score by 1.00, while removing the second leaves it unchanged. Select a query to inspect the original examples and both predictions. Read `explanation.json` for the per-query data.
+
+- `leave_one_out` removes one demonstration at a time. `remove_image` or `remove_text` removes just that input modality at one position and keeps the answer. Positions start at 1. The query stays intact.
+- `reverse_order` reverses the examples. `swap_images` and `swap_answers` rotate images or answers among the selected examples. Image rotation needs at least two image-bearing examples with equal image counts. Add `zero_shot` explicitly to compare against the bare query.
+- **Score drop** is the baseline score minus the edited score on paired, scored queries. **Flip rate** compares trimmed predictions on successful pairs, including unlabeled queries. An unchanged input, empty remaining input or failed request contributes no pair. Missing scores appear as a dash. Removing the last example also removes the ICL instruction.
+- Use `--limit 10` and `--probes leave_one_out swap_images` to narrow a run. `--dry-run` counts planned predictions before cache reuse. `--max-requests` checks that count before inference. Transport retries and separate judge calls can cost extra. Omit `--thumbnails` to exclude local image previews. Results still contain prompts and predictions, so review them before sharing.
+
+```python
+from icltoolkit import Session
+from icltoolkit.services.session import load_queries_from_config
+
+session, cfg = Session.from_config("recipes/diagnose.yaml")
+queries, labels = load_queries_from_config(cfg)
+plan = session.plan(queries, k=2, seed=42)
+report = session.explain(
+    plan, labels=labels, probes=["leave_one_out", "remove_image"],
+    max_requests=15, output_dir="runs/positions",
+)
+for group in report["interventions"]:
+    print(group["key"], group["paired"], group["mean_score_drop"])
+```
+
+### Attention by token span
+
+For a model that exposes attention, pass post-softmax probabilities shaped `[..., query_tokens, key_tokens]`. Map the processor's **expanded** image and text tokens to disjoint, zero-based, half-open ranges. The example uses synthetic weights. The last query row is selected by default. Pass `query_rows=[...]` to average specific rows. Layer and head axes are preserved, with unassigned mass under `other`.
+
+```python
+import numpy as np
+from icltoolkit import attention_by_span
+
+weights = np.array([[[0.1, 0.2, 0.4, 0.1, 0.2]]])
+mass = attention_by_span(weights, {"demo_image": (0, 2), "demo_answer": (2, 3)})
+print(mass["demo_image"], mass["demo_answer"], mass["other"])
+```
+
+An attention total describes how probability is distributed. Compare it with the intervention results and account for different span lengths, positional shifts and generation variability before drawing conclusions about a mechanism.
 
 ## Model APIs
 
@@ -250,7 +300,7 @@ The default `query_only` supervises the final answer. To supervise every answer,
 
 ## Development
 
-Run the test suite from a full repository checkout. Release packages exclude the tests.
+These commands apply only to a development copy containing `tests/`. The public source snapshot and installable packages omit that directory.
 
 ```bash
 python -m pip install -e ".[dev,vlmeval]"

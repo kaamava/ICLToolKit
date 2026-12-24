@@ -18,6 +18,8 @@ from ..core.types import (
     Query,
     RenderedRequest,
     TransformRecord,
+    append_missing_choices,
+    with_choices,
 )
 from ..data.bank import DemoBank
 from ..prompts.renderer import (
@@ -55,8 +57,11 @@ def _coerce_query(
                 for img in image:
                     part_list.append(ContentPart.from_image(img))
         body_text = question if question is not None else text
-        if body_text is not None:
-            part_list.append(ContentPart.from_text(str(body_text)))
+        if body_text is not None or choices:
+            body = str(body_text) if body_text is not None else ""
+            part_list.append(ContentPart.from_text(with_choices(body, choices or {})))
+    if parts is not None and choices:
+        part_list = list(append_missing_choices(tuple(part_list), choices))
     if not part_list:
         raise ValueError("Provide one of `text`, `image`/`question`, `parts`, or `query`.")
     qid = query_id or fingerprint(

@@ -40,8 +40,9 @@ def _rebuild_episode(
     transform: TransformRecord,
     *,
     variant_suffix: str,
+    renderer: PromptRenderer | None = None,
 ) -> Episode:
-    renderer = PromptRenderer()
+    renderer = renderer or PromptRenderer()
     demos_tuple = tuple(new_demos)
     rendered = renderer.render(parent.query, demos_tuple, parent.prompt_config, trace_mode="off")
     transforms = parent.transforms + (transform,)

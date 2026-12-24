@@ -5,7 +5,9 @@ import math
 import random
 from collections.abc import Callable, Iterator, Sequence
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
 from functools import cached_property
+from urllib.parse import quote
 from pathlib import Path
 from typing import Any
 
@@ -119,6 +121,7 @@ class DemoBankView:
             r
             for r in self._records
             if r.id not in ex_ids
+            and r.metadata.get("source_local_id") not in ex_ids
             and (src_set is None or r.source in src_set)
             and (split_set is None or r.split in split_set)
             and (subset_set is None or r.subset in subset_set)
@@ -143,7 +146,8 @@ class DemoBank:
         self._view = DemoBankView(self._records, bank_version=ref.version)
         self.ref = ref
         self.spec = spec
-        DemoBank._MEMORY_STORE[ref.version] = self
+        if len(self._records) == ref.size:
+            DemoBank._MEMORY_STORE[ref.version] = self
 
     @property
     def version(self) -> str:
@@ -347,6 +351,27 @@ class DemoBank:
         # Source order determines which duplicate survives.
         loaded_results.sort(key=lambda item: item[0])
 
+        # Preserve public IDs unless a source-local ID occurs in multiple namespaces.
+        owners: dict[str, tuple[str, str]] = {}
+        shared: set[str] = set()
+        for _, tagged in loaded_results:
+            for demo, _ in tagged:
+                owner = (demo.source, demo.split)
+                if owners.setdefault(demo.id, owner) != owner:
+                    shared.add(demo.id)
+        if shared:
+            for _, tagged in loaded_results:
+                for i, (demo, _) in enumerate(tagged):
+                    if demo.id not in shared:
+                        continue
+                    key = "::".join(quote(v, safe="") for v in (demo.source, demo.split, demo.id))
+                    if key in owners:
+                        raise BankBuildError(f"Generated demo ID conflicts with existing ID {key!r}.")
+                    if demo.id in ex_ids:
+                        ex_ids.add(key)
+                    scoped = replace(demo, id=key, metadata={**demo.metadata, "source_local_id": demo.id})
+                    tagged[i] = (scoped, _dedup_signature(scoped, spec.dedup_key))
+
         if spec.group_isolation and (ex_ids or ex_groups):
             index = ResourceIndex(d for _, tagged in loaded_results for d, _ in tagged)
             ex_ids.update(index.excluded_ids(ids=ex_ids, groups=ex_groups))
@@ -419,7 +444,7 @@ class DemoBank:
 
             if len(pool) < target:
                 gap = target - len(pool)
-                shortfalls[src_spec.name] = gap
+                shortfalls[src_spec.name] = shortfalls.get(src_spec.name, 0) + gap
                 if spec.strict_shortfall:
                     raise BankBuildError(
                         f"Source {src_spec.name!r} shortfall: requested {target}, available {len(pool)} (gap={gap})."
@@ -435,7 +460,7 @@ class DemoBank:
                 else:
                     chosen = rng.sample(pool, target)
 
-            source_counts[src_spec.name] = len(chosen)
+            source_counts[src_spec.name] = source_counts.get(src_spec.name, 0) + len(chosen)
             selected_all.extend(chosen)
 
         groups = {d.effective_group_id for d in selected_all}

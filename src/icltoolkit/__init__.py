@@ -46,7 +46,13 @@ from .core import (
     default_registry,
 )
 from .data import DemoBank, DemoBankView, InMemoryDataSource, JsonlDataSource, group_isolated_split
-from .diagnosis import SUPPORTED_PERTURBATIONS, apply_perturbation, build_diagnostic_plan, compare_paired_reports
+from .diagnosis import (
+    SUPPORTED_PERTURBATIONS,
+    apply_perturbation,
+    attention_by_span,
+    build_diagnostic_plan,
+    compare_paired_reports,
+)
 from .encoders import EmbeddingCache, HashTextEncoder, TfidfTextEncoder
 from .evaluation import (
     ContainsScorer,
@@ -77,7 +83,7 @@ from .training import (
     validate_sft_export,
 )
 
-__version__ = "0.1.1.post1"
+__version__ = "0.1.2"
 
 __all__ = [
     "DEFAULT_PROMPT_INSTRUCTION",
@@ -155,6 +161,7 @@ __all__ = [
     "WeightedFusionSelector",
     "__version__",
     "apply_perturbation",
+    "attention_by_span",
     "apply_presentation_order",
     "build_diagnostic_plan",
     "compare_paired_reports",
