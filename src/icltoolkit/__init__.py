@@ -82,10 +82,15 @@ from .training import (
     SFTDataGenerator,
     validate_sft_export,
 )
+from .agentic import AgenticICLEnv, LLMPlanner, MLLMPlanner, RuleBasedAgent
 
-__version__ = "0.1.2"
+__version__ = "0.2.0"
 
 __all__ = [
+    "AgenticICLEnv",
+    "LLMPlanner",
+    "MLLMPlanner",
+    "RuleBasedAgent",
     "DEFAULT_PROMPT_INSTRUCTION",
     "SUPPORTED_PERTURBATIONS",
     "BackendCapabilities",

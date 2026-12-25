@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "icltoolkit"
-version = "0.1.2"
-description = "An extensible, reproducible toolkit for Multimodal and Text In-Context Learning: bank construction, retrieval, interactive inspection, evaluation, diagnosis, and SFT data generation."
+version = "0.2.0"
+description = "An extensible, reproducible toolkit for Multimodal and Text In-Context Learning: bank construction, retrieval, agentic ICL, interactive inspection, evaluation, diagnosis, and SFT data generation."
 readme = "README.md"
 license = { text = "Apache-2.0" }
 requires-python = ">=3.10"

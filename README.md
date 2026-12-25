@@ -8,7 +8,15 @@ In-context learning (ICL) gives a model a few worked examples, called *demonstra
 
 ICLToolKit records the query, ordered demonstrations, and prompt settings as an **Episode**. You can inspect the rendered prompt, change one example, or replay the same selection on another model. The same demonstration bank can also supply examples for supervised fine-tuning (SFT).
 
-[Quickstart](#quickstart) · [Modules](#modules) · [Your own data](#your-own-data) · [Evaluation](#evaluation) · [Interpretability](#interpretability) · [Model APIs](#model-apis) · [VLMEvalKit](#vlmevalkit) · [SFT export](#sft-export)
+[Quickstart](#quickstart) · [Modules](#modules) · [Your own data](#your-own-data) · [Evaluation](#evaluation) · [Interpretability](#interpretability) · [Model APIs](#model-apis) · [VLMEvalKit](#vlmevalkit) · [SFT export](#sft-export) · [Agentic ICL](#agentic-icl) · [Release](#release)
+
+## Release
+
+| Version | What changed |
+|---|---|
+| **0.1.1** | **Base release.** Build multimodal and text demonstration banks, retrieve and edit examples, render prompts, and evaluate models through APIs or VLMEvalKit. Includes data leakage checks, request checkpoints, replay, diagnostics and SFT data export. |
+| **0.1.2** | Added `icl explain`, paired interventions on images, text, answers and order, HTML reports and attention by token span. Improved VQA and multiple-choice scoring, TF-IDF retrieval and evaluation sweeps. |
+| **0.2.0** | [Agentic ICL](#agentic-icl) adds an environment for revising demonstrations during inference, rule-based and model planners, feedback, call budgets and per-query trajectories. |
 
 ## Quickstart
 
@@ -53,6 +61,7 @@ The [two-shot recipe](recipes/offline.yaml) gives both customer requests the sam
 | Retrieve examples | [Encoders](src/icltoolkit/encoders/) · [selectors](src/icltoolkit/retrieval/) | Choose embedding models, retrieval strategy, diversity, and presentation order. |
 | Inspect a query | `ICLPipeline` · [prompts](src/icltoolkit/prompts/) · [UI](src/icltoolkit/ui/) | Preview messages, replace demos, check image order, and save edits. |
 | Evaluate a batch | `Session` · [evaluation](src/icltoolkit/evaluation/) | Compare shot counts and seeds, resume requests, replay a plan, or rescore predictions. |
+| Adapt examples during inference | `AgenticICLEnv` · [Agentic ICL](src/icltoolkit/agentic/) | Choose retrieval tools, edit examples, request feedback and inspect each decision. |
 | Connect a model | [Backends](src/icltoolkit/backends/) · [VLMEvalKit adapter](src/icltoolkit/integrations/vlmevalkit/) | Use the offline mock, a compatible API, or a native benchmark model. |
 | Diagnose behavior | [Diagnosis](src/icltoolkit/diagnosis/) | Measure the effect of individual examples, modalities and ordering. Inspect token-span attention for open models. |
 | Prepare training data | [SFT generator](src/icltoolkit/training/) | Mix transformations, choose supervised turns, and validate exported records. |
@@ -171,7 +180,7 @@ Use `--dry-run` to preview requests without inference. Use `--trace-mode sample`
 
 ## Interpretability
 
-**Which example changes the answer?** In 0.1.2, `icl explain` freezes the selected examples and runs paired interventions against the same queries. Try the bundled offline model first.
+**Which example changes the answer?** `icl explain` freezes the selected examples and runs paired interventions against the same queries. Try the bundled offline model first.
 
 ```bash
 icl explain recipes/diagnose.yaml --dry-run
@@ -297,6 +306,65 @@ The [SFT recipe](recipes/sft.yaml) draws targets from `train_pool`, demonstratio
 The command writes `sft_train.jsonl`, `sft_sharegpt.json`, `dataset_info.json` for LLaMA-Factory, and `sft_manifest.json`. Validation reads the files back. Training runs separately.
 
 The default `query_only` supervises the final answer. To supervise every answer, pair `multi_turn_chat` with `all_answers`. For multi-turn data with only the final answer supervised, use JSONL. When using the Python API, pass the held-out samples as `eval_queries` to `session.export` so the toolkit can detect shared images and documents.
+
+## Agentic ICL
+
+**Can a model change its examples after a first attempt?** In the [offline recipe](recipes/agentic.yaml), the three questions have identical text. Text retrieval puts the red circle first for all three. The mock model copies that answer. For the blue square and green triangle, a color check asks for another attempt with image and text retrieval.
+
+```bash
+icl agent recipes/agentic.yaml --dry-run
+icl agent recipes/agentic.yaml --max-requests 6 -o runs/agentic
+icl view runs/agentic
+```
+
+The preview gives an upper bound of six model calls. This run uses five, with no API key or model download. Open the second row of `runs/agentic/trajectories.jsonl` to see the change from `red circle` to `blue square`. The `visual_match` check compares color histograms and is specific to these shapes. For other tasks use `format`, `none` or your own feedback function. Reference answers enter only at final scoring.
+
+```python
+from icltoolkit import AgenticICLEnv, ContentPart, Query
+from icltoolkit.sample_data import get_sample_path
+
+env = AgenticICLEnv.from_config("recipes/agentic.yaml")
+query = Query(
+    id="example",
+    task_type="vqa",
+    parts=(
+        ContentPart.from_image(get_sample_path("images/blue_square_q.png")),
+        ContentPart.from_text("What color and shape are shown in the image?"),
+    ),
+)
+result = env.run(query)
+for step in result.trajectory.steps:
+    if step["action"] == "predict":
+        print(step["after"], step["prediction"])
+```
+
+### Control the policy
+
+- Call `env.run(query, agent=policy)` with an object implementing `act(observation)`. For manual control, call `env.reset(query)` and then `env.step(action)`. Each step returns `(observation, 0.0, terminated, truncated, info)`. The environment supports inference and supplies no training reward.
+- Choose from `observation.available_actions`. Use `observation.candidate_scores` for retrieval scores and `observation.attempts` for earlier answers and feedback. For example, `"retrieve_text"` creates a candidate pool and `{"name": "select", "demo_ids": ["mm_d2", "mm_d1"]}` specifies the order. A new retrieval clears the selection. Use `filter` and `rerank` on candidates, or `add_demo`, `remove_demo`, `replace_demo` and `reorder` on selected examples. Changing the context invalidates the previous prediction. Then use `predict`, optionally `request_feedback`, and `stop`.
+- `retrievers` maps actions to selector settings. The rule policy tries them in YAML order. For text-only runs use `retrieve_text` or `retrieve_diverse`. The sample also configures `retrieve_multimodal`, `retrieve_image` and `retrieve_mmices` with an offline encoder.
+- `env.evaluate(queries, labels=labels, run_dir="runs/adaptive")` saves the final plan and predictions alongside trajectories. Inspect `coverage`, `truncated` and `terminations`. A budget limit keeps only a prediction that still matches the current selection. `icl replay` uses the final plan. Run `icl agent` again to repeat planning.
+
+### Use a planning model
+
+Copy the recipe, raise `environment.max_model_calls` to `12` and replace its `agent` and `feedback` sections with the following settings. Follow [Model APIs](#model-apis) for environment variables. The top-level `backend` still answers the question. Configure it separately to replace the mock.
+
+```yaml
+agent:
+  type: mllm_planner
+  backend:
+    type: openai_compat
+    base_url: "${ICL_BASE_URL}"
+    model: "${ICL_MODEL}"
+    api_key_env: OPENAI_API_KEY
+    temperature: 0
+feedback:
+  type: format
+```
+
+`llm_planner` sends text and candidate answers. `mllm_planner` also sends the query and candidate images. For model feedback, set `feedback.type` to `model`, add a separate `feedback.backend` and set `feedback.include_images` explicitly. The feedback model sees the selected examples and prediction. Check data permissions and cost before using a remote endpoint. Use `--limit 1 --dry-run` to preview the budget.
+
+`environment.max_steps` limits actions per query. `max_model_calls` counts planning, model feedback and prediction, including checkpoint hits. Optional `environment.max_tokens` bounds cumulative estimated input tokens. `--max-requests` checks the batch upper bound before inference. Transport retries and generated tokens can affect billing. Check uncertain timeouts before using `--retry-uncertain`.
 
 ## Development
 

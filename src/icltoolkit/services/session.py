@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections import Counter
 from collections.abc import Sequence
 from datetime import datetime, timezone
 from pathlib import Path
@@ -9,7 +10,7 @@ from ..backends import build_backend_from_config
 from ..core.config import load_config, redact_secrets, resolve_config_path
 from ..core.exceptions import ConfigError, StalePredictionError
 from ..core.fingerprint import fingerprint
-from ..core.io import archive_results, ensure_dir, read_json, write_json
+from ..core.io import archive_results, ensure_dir, read_json, write_json, write_jsonl
 from ..core.protocols import ModelBackend, Scorer, Selector
 from ..core.types import (
     BankRef,
@@ -17,6 +18,7 @@ from ..core.types import (
     Episode,
     EpisodePlan,
     EvalReport,
+    PredictionRecord,
     PromptConfig,
     Query,
     ReferenceLabel,
@@ -276,6 +278,8 @@ class Session:
             ] == [(e.query.id, e.episode_fingerprint) for e in ep_plan.episodes]:
                 merged_labels = _load_labels(out_dir / "labels.json")
 
+        if not dry_run and out_dir and (out_dir / "trajectories.jsonl").exists():
+            raise ConfigError("Choose a separate output directory for a non-agentic run.")
         preds = self.runner.execute(
             ep_plan,
             active_backend,
@@ -289,6 +293,26 @@ class Session:
             persist_results=False,
         )
 
+        return self._finish_run(
+            ep_plan, preds, merged_labels, active_backend, active_scorer, out_dir,
+            trace_mode=trace_mode, dry_run=dry_run, config_snapshot=config_snapshot,
+        )
+
+    def _finish_run(
+        self,
+        ep_plan: EpisodePlan,
+        preds: list[PredictionRecord],
+        merged_labels: dict[str, ReferenceLabel],
+        active_backend: ModelBackend,
+        active_scorer: Scorer,
+        out_dir: Path | None,
+        *,
+        trace_mode: TraceMode = "off",
+        dry_run: bool = False,
+        config_snapshot: dict[str, Any] | None = None,
+        trajectories: list[dict[str, Any]] | None = None,
+    ) -> dict[str, Any]:
+        """Score and persist already executed requests from either evaluation path."""
         report: EvalReport | None = None
         if not dry_run and merged_labels:
             report = score_predictions(
@@ -319,15 +343,34 @@ class Session:
             "accuracy": report.accuracy if report else None,
             "config": redact_secrets(config_snapshot) if config_snapshot else None,
         }
+        if trajectories is not None:
+            calls = [c for row in trajectories for c in row["calls"]]
+            manifest["agentic"] = {
+                "trajectory_fingerprint": fingerprint(
+                    [fingerprint(row, length=40) for row in trajectories], prefix="traj_", length=40
+                ),
+                "model_calls": len(calls),
+                "calls_by_role": {
+                    role: sum(c["role"] == role for c in calls)
+                    for role in ("planner", "feedback", "predict")
+                },
+                "estimated_input_tokens": sum(c["estimated_input_tokens"] for c in calls),
+                "truncated": sum(row["truncated"] for row in trajectories),
+                "terminations": dict(Counter(row["termination"] for row in trajectories)),
+            }
         if out_dir is not None:
             manifest_path = out_dir / "run_manifest.json"
             if not dry_run:
                 if manifest_path.exists() and (out_dir / "predictions.jsonl").exists():
                     prior = read_json(manifest_path)
-                    if prior.get("inference_fingerprint") != manifest["inference_fingerprint"]:
+                    if (
+                        prior.get("inference_fingerprint") != manifest["inference_fingerprint"]
+                        or prior.get("agentic") != manifest.get("agentic")
+                    ):
                         archived = archive_results(manifest_path, (
                             out_dir / name for name in (
-                                "plan.json", "predictions.jsonl", "labels.json", "eval_report.json"
+                                "plan.json", "predictions.jsonl", "labels.json", "eval_report.json",
+                                "trajectories.jsonl",
                             )
                         ))
                         manifest["previous_run_dir"] = str(archived.resolve())
@@ -335,6 +378,8 @@ class Session:
                 write_json(out_dir / "plan.json", ep_plan.to_dict())
                 save_predictions(out_dir / "predictions.jsonl", preds)
                 _save_labels(out_dir / "labels.json", merged_labels)
+                if trajectories is not None:
+                    write_jsonl(out_dir / "trajectories.jsonl", trajectories)
                 if report is not None:
                     write_json(out_dir / "eval_report.json", report.to_dict())
                 elif (out_dir / "eval_report.json").exists():

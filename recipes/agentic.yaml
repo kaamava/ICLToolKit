@@ -1,0 +1,46 @@
+bank:
+  name: agentic_shapes
+  path: sample://mm_bank.jsonl
+  split: train
+  deduplicate: true
+
+queries:
+  path: sample://mm_vqa_queries.jsonl
+  split: eval
+
+environment:
+  seed: 42
+  max_steps: 10
+  max_shots: 2
+  candidate_pool_size: 6
+  max_model_calls: 2
+
+retrievers:
+  retrieve_text: {type: text_sim, text_encoder: hash}
+  retrieve_multimodal:
+    type: weighted_fusion
+    image_encoder: histogram
+    text_encoder: hash
+    image_weight: 0.7
+    text_weight: 0.3
+  retrieve_image: {type: image_sim, image_encoder: histogram}
+  retrieve_mmices: {type: mmices, image_encoder: histogram, text_encoder: hash}
+  retrieve_diverse: {type: diversity, modality: text, text_encoder: hash}
+
+agent:
+  type: rule
+
+feedback:
+  type: visual_match
+
+prompt:
+  format: single_turn_interleaved
+  add_instruction: true
+
+backend:
+  type: mock
+  strategy: copy_first_demo
+
+evaluation:
+  scorer: vqa
+  output_dir: runs/agentic

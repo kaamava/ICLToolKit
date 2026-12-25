@@ -8,7 +8,15 @@
 
 ICLToolKit 把待回答的问题、按顺序排列的示例和提示词配置保存为一个 **Episode**。你可以查看渲染后的提示词，只改动其中一条示例，或让不同模型参考同一组示例作答。构造监督微调（SFT）数据时，也可以复用这套示例库。
 
-[快速上手](#快速上手) · [模块介绍](#模块介绍) · [使用自己的数据](#使用自己的数据) · [评测与重放](#评测与重放) · [可解释性分析](#可解释性分析) · [模型 API](#模型-api) · [VLMEvalKit](#vlmevalkit) · [导出 SFT 数据](#导出-sft-数据)
+[快速上手](#快速上手) · [模块介绍](#模块介绍) · [使用自己的数据](#使用自己的数据) · [评测与重放](#评测与重放) · [可解释性分析](#可解释性分析) · [模型 API](#模型-api) · [VLMEvalKit](#vlmevalkit) · [导出 SFT 数据](#导出-sft-数据) · [Agentic ICL](#agentic-icl) · [Release](#release)
+
+## Release
+
+| 版本 | 主要变化 |
+|---|---|
+| **0.1.1** | **基础版。** 支持构建图文和纯文本示例库、检索与交互编辑示例、渲染提示词，以及通过模型 API 或 VLMEvalKit 评测模型。提供数据泄漏检查、请求断点续跑、评测重放、诊断和 SFT 数据导出。 |
+| **0.1.2** | 新增 `icl explain`，支持对图像、文本、答案和示例顺序进行配对干预，生成 HTML 报告并按 token 区间统计注意力。改进 VQA 和选择题评分、TF-IDF 检索及批量参数评测。 |
+| **0.2.0** | 新增 [Agentic ICL](#agentic-icl) 环境。在推理中根据反馈调整示例，支持规则策略、文本和多模态模型规划、调用预算与逐题轨迹。 |
 
 ## 快速上手
 
@@ -53,6 +61,7 @@ icl view runs/offline
 | 检索示例 | [编码器](src/icltoolkit/encoders/) · [选择器](src/icltoolkit/retrieval/) | 选择嵌入模型、检索策略、多样性和示例展示顺序。 |
 | 检查单道题 | `ICLPipeline` · [提示词](src/icltoolkit/prompts/) · [可视化界面](src/icltoolkit/ui/) | 预览消息、替换示例、核对图片顺序、保存修改。 |
 | 批量评测 | `Session` · [评测模块](src/icltoolkit/evaluation/) | 比较不同示例数和随机种子，断点续跑，重放计划或重新评分。 |
+| 推理中调整示例 | `AgenticICLEnv` · [Agentic ICL](src/icltoolkit/agentic/) | 选择检索方式、编辑示例、请求反馈并查看每步决策。 |
 | 接入模型 | [推理后端](src/icltoolkit/backends/) · [VLMEvalKit 适配器](src/icltoolkit/integrations/vlmevalkit/) | 使用离线模拟后端、兼容 API 或基准测试的原生模型。 |
 | 诊断模型行为 | [诊断模块](src/icltoolkit/diagnosis/) | 逐题分析示例位置、模态和图文配对对结果的影响，按 token 区间统计开放模型的注意力。 |
 | 准备训练数据 | [SFT 生成器](src/icltoolkit/training/) | 混合多种数据构造策略，选择参与监督的回答，校验导出文件。 |
@@ -171,7 +180,7 @@ icl diagnose recipes/diagnose.yaml -o "$PWD/runs/diagnosis"
 
 ## 可解释性分析
 
-**哪一条示例改变了答案？** 从 0.1.2 开始，`icl explain` 会固定已选示例，在相同问题上做配对干预。可以先用内置的离线模拟模型体验。
+**哪一条示例改变了答案？** `icl explain` 会固定已选示例，在相同问题上做配对干预。可以先用内置的离线模拟模型体验。
 
 ```bash
 icl explain recipes/diagnose.yaml --dry-run
@@ -297,6 +306,65 @@ icl generate recipes/sft.yaml --validate -o "$PWD/runs/sft"
 命令会生成 `sft_train.jsonl`、`sft_sharegpt.json`、供 LLaMA-Factory 使用的 `dataset_info.json` 和 `sft_manifest.json`。`--validate` 会读回并校验导出的文件。模型训练需另行启动。
 
 默认的 `query_only` 只监督最终回答。要监督所有回答，请将 `multi_turn_chat` 与 `all_answers` 配合使用。多轮对话只监督最终回答时，请使用 JSONL。通过 Python 导出时，将完整的评测样本传给 `session.export` 的 `eval_queries` 参数，以便检查共享图片和文档。
+
+## Agentic ICL
+
+**模型能在第一次作答后调整示例吗？** [离线配方](recipes/agentic.yaml)中的三道题文字完全相同，文本检索都把红色圆形排在第一位。模拟模型复制第一条示例的答案。遇到蓝色正方形和绿色三角形时，颜色检查会提示重试，规则策略随即改用图文联合检索。
+
+```bash
+icl agent recipes/agentic.yaml --dry-run
+icl agent recipes/agentic.yaml --max-requests 6 -o runs/agentic
+icl view runs/agentic
+```
+
+预览显示调用上限为 6 次，实际用了 5 次，无需 API 密钥或模型下载。打开 `runs/agentic/trajectories.jsonl` 的第二行，可以看到答案从 `red circle` 变为 `blue square` 的过程。`visual_match` 只比较颜色直方图，适用于这组几何图形。换成自己的数据时，可以选择 `format`、`none` 或自定义反馈函数。参考答案只在最终评分时使用。
+
+```python
+from icltoolkit import AgenticICLEnv, ContentPart, Query
+from icltoolkit.sample_data import get_sample_path
+
+env = AgenticICLEnv.from_config("recipes/agentic.yaml")
+query = Query(
+    id="example",
+    task_type="vqa",
+    parts=(
+        ContentPart.from_image(get_sample_path("images/blue_square_q.png")),
+        ContentPart.from_text("What color and shape are shown in the image?"),
+    ),
+)
+result = env.run(query)
+for step in result.trajectory.steps:
+    if step["action"] == "predict":
+        print(step["after"], step["prediction"])
+```
+
+### 控制选例策略
+
+- 自定义策略只需实现 `act(observation)`，再传给 `env.run(query, agent=policy)`。也可以先调用 `env.reset(query)`，再用 `env.step(action)` 逐步操作。每一步返回 `(observation, 0.0, terminated, truncated, info)`。当前环境用于推理，单步奖励固定为零。
+- 从 `observation.available_actions` 中选择动作。`observation.candidate_scores` 提供检索分数，`observation.attempts` 保留之前的答案和反馈。例如，`"retrieve_text"` 建立候选池，`{"name": "select", "demo_ids": ["mm_d2", "mm_d1"]}` 指定示例顺序。重新检索会清空选例。用 `filter` 和 `rerank` 筛选或重排候选，用 `add_demo`、`remove_demo`、`replace_demo` 和 `reorder` 编辑已选示例。修改示例后之前的预测会失效。接下来可用 `predict` 作答，按需调用 `request_feedback`，再用 `stop` 结束。
+- `retrievers` 将动作映射到选择器配置。规则策略按 YAML 中的顺序尝试。纯文本任务可用 `retrieve_text` 或 `retrieve_diverse`。这份示例还为 `retrieve_multimodal`、`retrieve_image` 和 `retrieve_mmices` 配置了离线编码器。
+- `env.evaluate(queries, labels=labels, run_dir="runs/adaptive")` 会保存最终计划、预测和轨迹。请一并检查 `coverage`、`truncated` 和 `terminations`。预算耗尽时只保留与当前选例仍然匹配的预测。`icl replay` 重放最终计划，重新运行 `icl agent` 才会再次执行规划流程。
+
+### 使用规划模型
+
+复制配方，将 `environment.max_model_calls` 调至 `12`，再用下面的配置替换 `agent` 和 `feedback`。按[模型 API](#模型-api)设置环境变量。顶层 `backend` 负责最终作答，如需替换模拟模型，请单独配置该项。
+
+```yaml
+agent:
+  type: mllm_planner
+  backend:
+    type: openai_compat
+    base_url: "${ICL_BASE_URL}"
+    model: "${ICL_MODEL}"
+    api_key_env: OPENAI_API_KEY
+    temperature: 0
+feedback:
+  type: format
+```
+
+`llm_planner` 发送文本和候选示例答案。`mllm_planner` 还会发送问题和候选示例的图像。想让模型提供反馈时，将 `feedback.type` 设为 `model`，单独配置 `feedback.backend` 并显式设置 `feedback.include_images`。反馈模型可以看到已选示例和预测。接入远程服务前请确认数据权限与费用，可先用 `--limit 1 --dry-run` 预览预算。
+
+`environment.max_steps` 限制每题动作数。`max_model_calls` 统计规划、模型反馈和作答的逻辑调用次数，包含命中检查点的请求。可选的 `environment.max_tokens` 限制累计预估输入 token 数。`--max-requests` 会在推理前检查整批调用上限。网络重试和输出 token 会影响实际费用。使用 `--retry-uncertain` 前请先核对状态未知的超时请求。
 
 ## 开发与测试
 

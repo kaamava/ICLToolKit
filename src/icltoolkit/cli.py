@@ -236,6 +236,41 @@ def _cmd_generate(args: argparse.Namespace) -> int:
     return 0 if all(v["valid"] for v in validations.values()) else 1
 
 
+def _cmd_agent(args: argparse.Namespace) -> int:
+    from .agentic import AgenticICLEnv
+    from .core.exceptions import ConfigError
+
+    cfg = load_config(args.config)
+    queries, labels = load_queries_from_config(cfg)
+    if args.limit is not None:
+        if args.limit < 1:
+            raise ConfigError("--limit must be positive.")
+        queries = queries[:args.limit]
+        labels = {q.id: labels[q.id] for q in queries if q.id in labels}
+    env = AgenticICLEnv.from_config(cfg)
+    output = args.output_dir or cfg.get("evaluation", {}).get("output_dir", "runs/agentic")
+    result = env.evaluate(
+        queries, labels=labels, run_dir=output, dry_run=args.dry_run,
+        max_requests=args.max_requests, retry_uncertain=args.retry_uncertain,
+    )
+    if args.dry_run:
+        _print_json(result)
+        return 0
+    manifest = result["manifest"]
+    _print_json({
+        "run_dir": result["run_dir"],
+        "episode_count": manifest["episode_count"],
+        "accuracy": manifest["accuracy"],
+        "coverage": manifest["coverage"],
+        "judge_status": manifest["judge_status"],
+        **manifest["agentic"],
+    })
+    return int(manifest["coverage"] < 1 or any(
+        reason not in ("stop", "max_steps", "max_model_calls", "max_tokens")
+        for reason in manifest["agentic"]["terminations"]
+    ))
+
+
 def _cmd_explain(args: argparse.Namespace) -> int:
     session, cfg = Session.from_config(args.config)
     queries, labels = load_queries_from_config(cfg)
@@ -400,6 +435,15 @@ def build_parser() -> argparse.ArgumentParser:
     p_gen.add_argument("--output-dir", "-o", default=None)
     p_gen.add_argument("--validate", action="store_true", help="Read back and verify exported SFT files.")
     p_gen.set_defaults(func=_cmd_generate)
+
+    agent = sub.add_parser("agent", help="Select and revise demonstrations with a bounded policy.")
+    agent.add_argument("config", help="YAML recipe for adaptive ICL.")
+    agent.add_argument("--output-dir", "-o")
+    agent.add_argument("--limit", type=int, help="Use only the first N queries.")
+    agent.add_argument("--dry-run", action="store_true", help="Show call limits without inference.")
+    agent.add_argument("--max-requests", type=int, help="Reject larger call budgets before inference.")
+    agent.add_argument("--retry-uncertain", action="store_true")
+    agent.set_defaults(func=_cmd_agent)
 
     explain = sub.add_parser("explain", help="Measure response changes under controlled demo interventions.")
     explain.add_argument("config", help="YAML recipe with bank, queries and backend.")
