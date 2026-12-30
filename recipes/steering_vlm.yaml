@@ -1,0 +1,32 @@
+bank:
+  name: steering_shapes
+  path: sample://mm_bank.jsonl
+  split: train
+  deduplicate: true
+
+queries:
+  path: sample://mm_vqa_queries.jsonl
+  split: eval
+
+backend:
+  type: hf_steering
+  model: "${ICL_VLM}"
+  vision: true
+  device: cpu
+  local_files_only: true
+  chat: true
+  max_new_tokens: 12
+
+prompt:
+  format: single_turn_interleaved
+  add_instruction: false
+
+steering:
+  method: icv
+  demo_ids: ["mm_d1", "mm_d2"]
+  probe_text: "What object is shown?"
+  strength: 0.1
+  preserve_norm: true
+
+evaluation:
+  scorer: vqa

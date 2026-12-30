@@ -1,0 +1,30 @@
+bank:
+  name: steering_intents
+  path: sample://offline_bank.jsonl
+  split: train
+
+queries:
+  path: sample://offline_queries.jsonl
+  split: eval
+
+backend:
+  type: hf_steering
+  model: "${ICL_MODEL}"
+  device: cpu
+  local_files_only: true
+  chat: true
+  max_new_tokens: 12
+
+prompt:
+  format: single_turn_interleaved
+  add_instruction: false
+
+steering:
+  method: icv
+  demo_ids: ["b", "a"]
+  probe_text: "客户请求：请问可以帮我吗？"
+  strength: 1.0
+  preserve_norm: true
+
+evaluation:
+  scorer: exact_match

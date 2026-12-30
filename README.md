@@ -8,7 +8,7 @@ In-context learning (ICL) gives a model a few worked examples, called *demonstra
 
 ICLToolKit records the query, ordered demonstrations, and prompt settings as an **Episode**. You can inspect the rendered prompt, change one example, or replay the same selection on another model. The same demonstration bank can also supply examples for supervised fine-tuning (SFT).
 
-[Quickstart](#quickstart) · [Modules](#modules) · [Your own data](#your-own-data) · [Evaluation](#evaluation) · [Interpretability](#interpretability) · [Model APIs](#model-apis) · [VLMEvalKit](#vlmevalkit) · [SFT export](#sft-export) · [Agentic ICL](#agentic-icl) · [Release](#release)
+[Quickstart](#quickstart) · [Modules](#modules) · [Your own data](#your-own-data) · [Evaluation](#evaluation) · [Interpretability](#interpretability) · [Model APIs](#model-apis) · [VLMEvalKit](#vlmevalkit) · [SFT export](#sft-export) · [Agentic ICL](#agentic-icl) · [Steering vectors](#steering-vectors) · [Release](#release)
 
 ## Release
 
@@ -17,6 +17,7 @@ ICLToolKit records the query, ordered demonstrations, and prompt settings as an 
 | **0.1.1** | **Base release.** Build multimodal and text demonstration banks, retrieve and edit examples, render prompts, and evaluate models through APIs or VLMEvalKit. Includes data leakage checks, request checkpoints, replay, diagnostics and SFT data export. |
 | **0.1.2** | Added `icl explain`, paired interventions on images, text, answers and order, HTML reports and attention by token span. Improved VQA and multiple-choice scoring, TF-IDF retrieval and evaluation sweeps. |
 | **0.2.0** | [Agentic ICL](#agentic-icl) adds an environment for revising demonstrations during inference, rule-based and model planners, feedback, call budgets and per-query trajectories. |
+| **0.2.1** | Added [steering vectors](#steering-vectors) for local text and multimodal models. Extract Task Vectors and In-Context Vectors, save and reuse them, and compare three inference conditions with `icl steer`. |
 
 ## Quickstart
 
@@ -62,6 +63,7 @@ The [two-shot recipe](recipes/offline.yaml) gives both customer requests the sam
 | Inspect a query | `ICLPipeline` · [prompts](src/icltoolkit/prompts/) · [UI](src/icltoolkit/ui/) | Preview messages, replace demos, check image order, and save edits. |
 | Evaluate a batch | `Session` · [evaluation](src/icltoolkit/evaluation/) | Compare shot counts and seeds, resume requests, replay a plan, or rescore predictions. |
 | Adapt examples during inference | `AgenticICLEnv` · [Agentic ICL](src/icltoolkit/agentic/) | Choose retrieval tools, edit examples, request feedback and inspect each decision. |
+| Steer hidden states | `SteeringModel` · [Steering](src/icltoolkit/steering/) | Extract, inject and compare task vectors, ICVs and mean differences. |
 | Connect a model | [Backends](src/icltoolkit/backends/) · [VLMEvalKit adapter](src/icltoolkit/integrations/vlmevalkit/) | Use the offline mock, a compatible API, or a native benchmark model. |
 | Diagnose behavior | [Diagnosis](src/icltoolkit/diagnosis/) | Measure the effect of individual examples, modalities and ordering. Inspect token-span attention for open models. |
 | Prepare training data | [SFT generator](src/icltoolkit/training/) | Mix transformations, choose supervised turns, and validate exported records. |
@@ -365,6 +367,80 @@ feedback:
 `llm_planner` sends text and candidate answers. `mllm_planner` also sends the query and candidate images. For model feedback, set `feedback.type` to `model`, add a separate `feedback.backend` and set `feedback.include_images` explicitly. The feedback model sees the selected examples and prediction. Check data permissions and cost before using a remote endpoint. Use `--limit 1 --dry-run` to preview the budget.
 
 `environment.max_steps` limits actions per query. `max_model_calls` counts planning, model feedback and prediction, including checkpoint hits. Optional `environment.max_tokens` bounds cumulative estimated input tokens. `--max-requests` checks the batch upper bound before inference. Transport retries and generated tokens can affect billing. Check uncertain timeouts before using `--retry-uncertain`.
+
+## Steering vectors
+
+**Can a model use information from examples after you remove them from the prompt?** Compare explicit few-shot ICL with a vector fitted on the same training examples. This requires access to PyTorch activations. Hosted chat APIs do not expose the required decoder hooks.
+
+```bash
+python -m pip install ".[steering]"
+python examples/steering.py
+icl steer recipes/steering.yaml --dry-run
+```
+
+The [offline example](examples/steering.py) builds a tiny randomly initialized Llama, reports changes in next-token logits and checks that the original output returns after each intervention. It needs no weights. The preview validates the [comparison recipe](recipes/steering.yaml) without loading a model. For an actual evaluation, set `ICL_MODEL` to a local decoder-only chat checkpoint and run the following commands.
+
+```bash
+export ICL_MODEL=/path/to/local/chat-model
+icl steer recipes/steering.yaml --method icv --strength 0.1
+icl steer recipes/steering.yaml --method task_vector --layers 1
+icl steer recipes/steering.yaml --method mean_difference --strength 1
+```
+
+| Method | Extraction and intervention |
+|---|---|
+| [Task Vector](https://aclanthology.org/2023.findings-emnlp.624/) | Render training examples followed by an independent `probe_text`. Capture the last prompt token at one decoder block. At strength 1, replace the corresponding state on the query-only prompt. Strength 0 leaves it unchanged. |
+| [In-Context Vector](https://proceedings.mlr.press/v235/liu24bx.html) | Encode each input and target independently. Concatenate final-token MLP outputs across layers, then take the first right singular vector of the uncentered target-minus-input differences. Orient it toward the mean difference. Add each layer’s slice at every token, preserving the original activation norm by default. |
+| `mean_difference` | Use the mean of the same paired differences as an additive baseline. Its scale differs from the unit-length ICV. |
+
+Layer indices start at zero. ICV uses all decoder layers by default. Set `--layers 1 2` to restrict it or `steering.site: block` for block outputs. Try `--strength 0` as a control and negative strengths to reverse additive directions. Select layers and strengths on a separate validation split. Use a new `-o` directory for each setting you want to keep.
+
+Inside `runs/steering/<method>/`, inspect `zero_shot/`, `few_shot/` and `steered/`. Only `few_shot` includes demonstrations in the evaluation prompt. `summary.json` records scores, coverage, changed answers and the mean absolute change in the highest next-token probability between zero-shot and steered runs. `vector.npz` stores the vector, layer and model identity, and hashed resource identifiers. Reuse it on the same checkpoint without repeating extraction.
+
+```python
+import os
+from icltoolkit import Session, SteeringBackend, SteeringVector
+from icltoolkit.services.session import load_queries_from_config
+
+session, cfg = Session.from_config("recipes/offline.yaml")
+queries, labels = load_queries_from_config(cfg)
+backend = SteeringBackend.from_pretrained(
+    model=os.environ["ICL_MODEL"], local_files_only=True, max_new_tokens=12
+)
+vector = SteeringVector.load("runs/steering/icv/vector.npz")
+steered = backend.with_vector(vector, strength=0.1)
+result = session.evaluate(queries, labels=labels, k=0, backend=steered)
+print(result["manifest"]["coverage"])
+```
+
+### Multimodal model support
+
+The [image recipe](recipes/steering_vlm.yaml) compares two demonstrations on three visual questions. Point `ICL_VLM` to a local checkpoint including its processor, tokenizer and chat template. The few-shot prompt contains three images in one request.
+
+```bash
+python -m pip install ".[steering-vlm]"
+export ICL_VLM=/path/to/local/vision-language-model
+icl steer recipes/steering_vlm.yaml --dry-run
+icl steer recipes/steering_vlm.yaml --method icv
+icl steer recipes/steering_vlm.yaml --method task_vector --layers 3 --strength 1
+```
+
+All three vector methods ran with Transformers 5.27.1, the official processors and reduced, randomly initialized instances of the architectures below. These checks cover image inputs, activation changes and generation. They do not measure pretrained accuracy. Check MoE variants, quantized checkpoints and custom forks separately.
+
+| Family | Example checkpoint | Usage |
+|---|---|---|
+| LLaVA 1.5 | [llava-hf/llava-1.5-7b-hf](https://huggingface.co/llava-hf/llava-1.5-7b-hf) | Keep the processor’s image token and patch settings with the checkpoint. |
+| InternVL3 | [OpenGVLab/InternVL3-1B-hf](https://huggingface.co/OpenGVLab/InternVL3-1B-hf) | Use the HF variant with an InternVL processor. |
+| InternVL3.5 | [OpenGVLab/InternVL3_5-1B-HF](https://huggingface.co/OpenGVLab/InternVL3_5-1B-HF) | Use the HF variant. Check the image sequence length in the processor. |
+| Qwen2.5-VL | [Qwen/Qwen2.5-VL-3B-Instruct](https://huggingface.co/Qwen/Qwen2.5-VL-3B-Instruct) | Keep the image grid metadata returned by the processor. |
+| Qwen3-VL | [Qwen/Qwen3-VL-2B-Instruct](https://huggingface.co/Qwen/Qwen3-VL-2B-Instruct) | Layer numbers refer to language decoder blocks. DeepStack operates separately. |
+| Qwen3.5 | [Qwen/Qwen3.5-0.8B](https://huggingface.co/Qwen/Qwen3.5-0.8B) | Use a multimodal checkpoint. For task vectors, compare a layer at or after the first full-attention block. |
+
+Results go to `runs/steering_vlm/<method>/`. In `summary.json`, `architecture` identifies the decoder path and attention types exposed by the model. Early hybrid layers may be insensitive to different demonstrations. If an intervention has little effect, check `first_full_attention` and compare layers on validation data. Layer 3 is an example.
+
+**Original InternVLChat checkpoints.** For [InternVL2.5](https://huggingface.co/OpenGVLab/InternVL2_5-1B) and similar checkpoints, pass the loaded model and tokenizer to `SteeringBackend.from_internvl_chat(model.eval(), tokenizer, model_id="checkpoint@revision")` in Python. The default is one resized tile per image. A custom `tile_loader(path)` must return normalized `[tiles, 3, height, width]` tensors. This adapter has separate interface tests. The CLI uses native HF models and does not automatically execute custom Python code from checkpoint repositories.
+
+**Custom inputs.** Start with `engine = SteeringModel(model, model_id="checkpoint@revision")`. Pass model-ready dictionaries to `engine.in_context_vector([(source, target)])` for custom pairings or `engine.task_vector([encoded_probe_prompt], layer=1)` for custom probe prompts. Scope `with engine.apply(vector):` to one forward or generation call. When using raw tensors, keep extraction data separate from evaluation queries.
 
 ## Development
 

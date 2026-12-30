@@ -75,6 +75,7 @@ from .retrieval import (
     TextSimilaritySelector,
     WeightedFusionSelector,
 )
+from .steering import SteeringBackend, SteeringModel, SteeringVector
 from .services import ICLPipeline, Session
 from .training import (
     JsonlSFTExporter,
@@ -84,7 +85,7 @@ from .training import (
 )
 from .agentic import AgenticICLEnv, LLMPlanner, MLLMPlanner, RuleBasedAgent
 
-__version__ = "0.2.0"
+__version__ = "0.2.1"
 
 __all__ = [
     "AgenticICLEnv",
@@ -155,6 +156,9 @@ __all__ = [
     "Selector",
     "Session",
     "StalePredictionError",
+    "SteeringBackend",
+    "SteeringModel",
+    "SteeringVector",
     "SupervisionFormatError",
     "TextEncoder",
     "TextSimilaritySelector",

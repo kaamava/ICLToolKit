@@ -1,4 +1,4 @@
-"""Offline and OpenAI-compatible inference backends."""
+"""Offline, local decoder and OpenAI-compatible inference backends."""
 
 from __future__ import annotations
 
@@ -24,6 +24,10 @@ def build_backend_from_config(cfg: dict[str, Any] | ModelBackend | None) -> Mode
         return MockBackend(**c)
     if btype in ("openai_compat", "openai"):
         return OpenAICompatBackend(**c)
+    if btype == "hf_steering":
+        from ..steering import SteeringBackend
+
+        return SteeringBackend.from_pretrained(**c)
     if default_registry.has("backend", btype):
         return default_registry.create("backend", btype, **c)
     raise ConfigError(f"Unknown backend type: {btype!r}")

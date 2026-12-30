@@ -8,7 +8,7 @@
 
 ICLToolKit 把待回答的问题、按顺序排列的示例和提示词配置保存为一个 **Episode**。你可以查看渲染后的提示词，只改动其中一条示例，或让不同模型参考同一组示例作答。构造监督微调（SFT）数据时，也可以复用这套示例库。
 
-[快速上手](#快速上手) · [模块介绍](#模块介绍) · [使用自己的数据](#使用自己的数据) · [评测与重放](#评测与重放) · [可解释性分析](#可解释性分析) · [模型 API](#模型-api) · [VLMEvalKit](#vlmevalkit) · [导出 SFT 数据](#导出-sft-数据) · [Agentic ICL](#agentic-icl) · [Release](#release)
+[快速上手](#快速上手) · [模块介绍](#模块介绍) · [使用自己的数据](#使用自己的数据) · [评测与重放](#评测与重放) · [可解释性分析](#可解释性分析) · [模型 API](#模型-api) · [VLMEvalKit](#vlmevalkit) · [导出 SFT 数据](#导出-sft-数据) · [Agentic ICL](#agentic-icl) · [Steering vectors](#steering-vectors) · [Release](#release)
 
 ## Release
 
@@ -17,6 +17,7 @@ ICLToolKit 把待回答的问题、按顺序排列的示例和提示词配置保
 | **0.1.1** | **基础版。** 支持构建图文和纯文本示例库、检索与交互编辑示例、渲染提示词，以及通过模型 API 或 VLMEvalKit 评测模型。提供数据泄漏检查、请求断点续跑、评测重放、诊断和 SFT 数据导出。 |
 | **0.1.2** | 新增 `icl explain`，支持对图像、文本、答案和示例顺序进行配对干预，生成 HTML 报告并按 token 区间统计注意力。改进 VQA 和选择题评分、TF-IDF 检索及批量参数评测。 |
 | **0.2.0** | 新增 [Agentic ICL](#agentic-icl) 环境。在推理中根据反馈调整示例，支持规则策略、文本和多模态模型规划、调用预算与逐题轨迹。 |
+| **0.2.1** | 新增 [Steering vectors](#steering-vectors)，支持在本地文本和多模态模型上提取、注入、保存及复用 Task Vector 和 In-Context Vector，通过 `icl steer` 对比三种推理条件。 |
 
 ## 快速上手
 
@@ -62,6 +63,7 @@ icl view runs/offline
 | 检查单道题 | `ICLPipeline` · [提示词](src/icltoolkit/prompts/) · [可视化界面](src/icltoolkit/ui/) | 预览消息、替换示例、核对图片顺序、保存修改。 |
 | 批量评测 | `Session` · [评测模块](src/icltoolkit/evaluation/) | 比较不同示例数和随机种子，断点续跑，重放计划或重新评分。 |
 | 推理中调整示例 | `AgenticICLEnv` · [Agentic ICL](src/icltoolkit/agentic/) | 选择检索方式、编辑示例、请求反馈并查看每步决策。 |
+| 干预隐藏状态 | `SteeringModel` · [向量干预](src/icltoolkit/steering/) | 提取、注入并比较 Task Vector、ICV 和平均差向量。 |
 | 接入模型 | [推理后端](src/icltoolkit/backends/) · [VLMEvalKit 适配器](src/icltoolkit/integrations/vlmevalkit/) | 使用离线模拟后端、兼容 API 或基准测试的原生模型。 |
 | 诊断模型行为 | [诊断模块](src/icltoolkit/diagnosis/) | 逐题分析示例位置、模态和图文配对对结果的影响，按 token 区间统计开放模型的注意力。 |
 | 准备训练数据 | [SFT 生成器](src/icltoolkit/training/) | 混合多种数据构造策略，选择参与监督的回答，校验导出文件。 |
@@ -365,6 +367,80 @@ feedback:
 `llm_planner` 发送文本和候选示例答案。`mllm_planner` 还会发送问题和候选示例的图像。想让模型提供反馈时，将 `feedback.type` 设为 `model`，单独配置 `feedback.backend` 并显式设置 `feedback.include_images`。反馈模型可以看到已选示例和预测。接入远程服务前请确认数据权限与费用，可先用 `--limit 1 --dry-run` 预览预算。
 
 `environment.max_steps` 限制每题动作数。`max_model_calls` 统计规划、模型反馈和作答的逻辑调用次数，包含命中检查点的请求。可选的 `environment.max_tokens` 限制累计预估输入 token 数。`--max-requests` 会在推理前检查整批调用上限。网络重试和输出 token 会影响实际费用。使用 `--retry-uncertain` 前请先核对状态未知的超时请求。
+
+## Steering vectors
+
+**移除提示词中的示例后，模型还能利用从示例中提取的信息吗？** 你可以用同一组训练示例，对比显式少样本 ICL 和向量干预。此功能需要访问 PyTorch 模型的内部激活，普通闭源对话 API 无法提供所需的解码层接口。
+
+```bash
+python -m pip install ".[steering]"
+python examples/steering.py
+icl steer recipes/steering.yaml --dry-run
+```
+
+[离线示例](examples/steering.py)会随机初始化一个小型 Llama，显示下一 token 的预测分数变化，并检查每次干预结束后原始输出是否恢复。这个示例无需下载权重。预览命令会检查[对比评测配方](recipes/steering.yaml)，无需加载模型。正式评测时，把 `ICL_MODEL` 设为本地仅解码器架构的对话模型路径，执行下列命令。
+
+```bash
+export ICL_MODEL=/path/to/local/chat-model
+icl steer recipes/steering.yaml --method icv --strength 0.1
+icl steer recipes/steering.yaml --method task_vector --layers 1
+icl steer recipes/steering.yaml --method mean_difference --strength 1
+```
+
+| 方法 | 提取与干预方式 |
+|---|---|
+| [Task Vector](https://aclanthology.org/2023.findings-emnlp.624/) | 在训练示例后拼接独立的占位问题 `probe_text`，提取指定解码层最后一个提示 token 的表示。强度为 1 时，用它替换新问题在同一层对应位置的激活。强度为 0 时保持原样。 |
+| [In-Context Vector](https://proceedings.mlr.press/v235/liu24bx.html) | 分别编码每对示例的输入与目标，跨层拼接最后一个 token 的 MLP 输出。用目标减输入得到差向量，对未中心化的差向量矩阵取第一右奇异向量，使其朝向平均差向量。逐层将对应分量加到每个 token 上，默认保持原激活范数。 |
+| `mean_difference` | 使用同一组成对差向量的均值作为加性干预基线。向量尺度与单位长度的 ICV 不同。 |
+
+层号从 0 开始。ICV 默认使用全部解码层，可用 `--layers 1 2` 指定层，或用 `steering.site: block` 改为读取解码块输出。`--strength 0` 可用于对照实验，负值可反转加性干预的方向。请在独立验证集上选层和调节强度。要保留多组实验，请用 `-o` 为每组指定不同目录。
+
+在 `runs/steering/<方法>/` 下分别查看 `zero_shot/`、`few_shot/` 和 `steered/`。评测时只有 `few_shot` 的提示词含有示例。`summary.json` 记录评分、覆盖率、向量干预前后答案变化的数量，以及首个生成位置最高预测概率的平均绝对变化。`vector.npz` 保存向量、层号、模型标识和经过哈希处理的资源标识。可以在相同模型上加载它，省去重复提取。
+
+```python
+import os
+from icltoolkit import Session, SteeringBackend, SteeringVector
+from icltoolkit.services.session import load_queries_from_config
+
+session, cfg = Session.from_config("recipes/offline.yaml")
+queries, labels = load_queries_from_config(cfg)
+backend = SteeringBackend.from_pretrained(
+    model=os.environ["ICL_MODEL"], local_files_only=True, max_new_tokens=12
+)
+vector = SteeringVector.load("runs/steering/icv/vector.npz")
+steered = backend.with_vector(vector, strength=0.1)
+result = session.evaluate(queries, labels=labels, k=0, backend=steered)
+print(result["manifest"]["coverage"])
+```
+
+### 多模态模型适配
+
+[图文配方](recipes/steering_vlm.yaml)用两条示例和三道图像问答题做对比。请将 `ICL_VLM` 指向完整的本地检查点，包含处理器、分词器和对话模板。少样本输入需要在一次请求中处理三张图片。
+
+```bash
+python -m pip install ".[steering-vlm]"
+export ICL_VLM=/path/to/local/vision-language-model
+icl steer recipes/steering_vlm.yaml --dry-run
+icl steer recipes/steering_vlm.yaml --method icv
+icl steer recipes/steering_vlm.yaml --method task_vector --layers 3 --strength 1
+```
+
+下列配置使用 Transformers 5.27.1、官方处理器和缩小的随机初始化模型验证了三种向量方法。测试覆盖图像输入、激活干预和生成流程，无法据此判断预训练模型的准确率。下表仅涵盖列出的架构，MoE、量化版本及自定义分支需单独验证。
+
+| 模型 | 示例检查点 | 使用说明 |
+|---|---|---|
+| LLaVA 1.5 | [llava-hf/llava-1.5-7b-hf](https://huggingface.co/llava-hf/llava-1.5-7b-hf) | 保留检查点自带的图像占位符和分块配置。 |
+| InternVL3 | [OpenGVLab/InternVL3-1B-hf](https://huggingface.co/OpenGVLab/InternVL3-1B-hf) | 使用带 InternVL 处理器的 HF 版。 |
+| InternVL3.5 | [OpenGVLab/InternVL3_5-1B-HF](https://huggingface.co/OpenGVLab/InternVL3_5-1B-HF) | 使用 HF 版，核对处理器的图像序列长度。 |
+| Qwen2.5-VL | [Qwen/Qwen2.5-VL-3B-Instruct](https://huggingface.co/Qwen/Qwen2.5-VL-3B-Instruct) | 保留处理器返回的图像网格信息。 |
+| Qwen3-VL | [Qwen/Qwen3-VL-2B-Instruct](https://huggingface.co/Qwen/Qwen3-VL-2B-Instruct) | 层号指语言解码块，DeepStack 视觉特征注入独立运行。 |
+| Qwen3.5 | [Qwen/Qwen3.5-0.8B](https://huggingface.co/Qwen/Qwen3.5-0.8B) | 选择支持图像的检查点。提取任务向量时，可对比首个全注意力层及后续层。 |
+
+结果在 `runs/steering_vlm/<方法>/` 下。`summary.json` 中的 `architecture` 记录解码层路径和模型提供的注意力类型。混合注意力模型的前几层可能无法区分不同示例。若向量干预几乎无效，请检查 `first_full_attention` 并在验证集比较不同层。示例中的层号 3 仅用于演示。
+
+**原版 InternVLChat。** 对于 [InternVL2.5 等原版检查点](https://huggingface.co/OpenGVLab/InternVL2_5-1B)，可在 Python 中将已加载的模型及其分词器传给 `SteeringBackend.from_internvl_chat(model.eval(), tokenizer, model_id="checkpoint@revision")`。默认每张图片缩放为一块。自定义 `tile_loader(path)` 时，返回已归一化的 `[块数, 3, 高, 宽]` 张量。此适配器单独做过接口测试。命令行使用原生 HF 格式，不自动执行仓库中的自定义 Python 代码。
+
+**自定义干预。** 先通过 `engine = SteeringModel(model, model_id="checkpoint@revision")` 绑定模型。自定义配对时，将模型输入字典传给 `engine.in_context_vector([(source, target)])`。自定义占位问题时，用 `engine.task_vector([encoded_probe_prompt], layer=1)`。每个 `with engine.apply(vector):` 上下文只包裹一次前向传播或生成。直接传入张量时，请自行隔离向量提取集和评测集。
 
 ## 开发与测试
 

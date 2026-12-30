@@ -236,6 +236,17 @@ def _cmd_generate(args: argparse.Namespace) -> int:
     return 0 if all(v["valid"] for v in validations.values()) else 1
 
 
+def _cmd_steer(args: argparse.Namespace) -> int:
+    from .steering.runner import run_steering
+
+    result = run_steering(
+        load_config(args.config), method=args.method, layers=args.layers, strength=args.strength,
+        limit=args.limit, output_dir=args.output_dir, dry_run=args.dry_run,
+    )
+    _print_json(result)
+    return int(any(run["coverage"] < 1 for run in result.get("runs", {}).values()))
+
+
 def _cmd_agent(args: argparse.Namespace) -> int:
     from .agentic import AgenticICLEnv
     from .core.exceptions import ConfigError
@@ -435,6 +446,16 @@ def build_parser() -> argparse.ArgumentParser:
     p_gen.add_argument("--output-dir", "-o", default=None)
     p_gen.add_argument("--validate", action="store_true", help="Read back and verify exported SFT files.")
     p_gen.set_defaults(func=_cmd_generate)
+
+    steer = sub.add_parser("steer", help="Compare zero-shot, few-shot and steered generations.")
+    steer.add_argument("config", help="Local decoder and steering recipe.")
+    steer.add_argument("--method", choices=["task_vector", "icv", "mean_difference"])
+    steer.add_argument("--layers", type=int, nargs="+", help="Zero-based decoder indices.")
+    steer.add_argument("--strength", type=float)
+    steer.add_argument("--limit", type=int)
+    steer.add_argument("--output-dir", "-o")
+    steer.add_argument("--dry-run", action="store_true", help="Validate inputs without loading weights.")
+    steer.set_defaults(func=_cmd_steer)
 
     agent = sub.add_parser("agent", help="Select and revise demonstrations with a bounded policy.")
     agent.add_argument("config", help="YAML recipe for adaptive ICL.")

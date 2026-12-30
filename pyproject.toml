@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "icltoolkit"
-version = "0.2.0"
-description = "An extensible, reproducible toolkit for Multimodal and Text In-Context Learning: bank construction, retrieval, agentic ICL, interactive inspection, evaluation, diagnosis, and SFT data generation."
+version = "0.2.1"
+description = "An extensible, reproducible toolkit for Multimodal and Text In-Context Learning: bank construction, retrieval, agentic ICL, activation steering, interactive inspection, evaluation, diagnosis, and SFT data generation."
 readme = "README.md"
 license = { text = "Apache-2.0" }
 requires-python = ">=3.10"
@@ -40,6 +40,17 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+steering = [
+    "torch>=2.1",
+    "transformers>=4.48",
+    "Jinja2>=3.1.6",
+]
+steering-vlm = [
+    "icltoolkit[steering]",
+    "torch>=2.6",
+    "torchvision>=0.21",
+    "transformers>=5.3,<6",
+]
 vision = [
     "torch>=2.1",
     "transformers>=4.40",
@@ -62,7 +73,7 @@ dev = [
     "build>=1.0",
 ]
 all = [
-    "icltoolkit[vision,text,faiss,api,vlmeval]",
+    "icltoolkit[vision,text,faiss,api,vlmeval,steering-vlm]",
 ]
 
 [project.scripts]
